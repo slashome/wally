@@ -329,14 +329,19 @@ fn extension_of(mime: &str) -> Option<&'static str> {
     })
 }
 
-/// The file name to save the image of `url` as: the last segment of its path,
-/// cleaned, with the extension `mime` calls for when it has none an image
-/// takes.
-fn file_name(url: &str, mime: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let last = path.rsplit('/').next().unwrap_or("");
-    let decoded = percent_decode(last);
-    let cleaned: String = decoded
+/// How an image added from the web is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming<'a> {
+    /// The name its address gives it, after this prefix (possibly empty).
+    Prefix(&'a str),
+    /// This name, chosen by hand: no prefix, the extension added if missing.
+    Named(&'a str),
+}
+
+/// `text` with every character a file name had better not hold replaced by
+/// `-`, and no `-` or `.` at either end.
+fn clean(text: &str) -> String {
+    let cleaned: String = text
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
@@ -346,12 +351,51 @@ fn file_name(url: &str, mime: &str) -> String {
             }
         })
         .collect();
-    let cleaned = cleaned.trim_matches(['-', '.']);
-    let stem = if cleaned.is_empty() { "image" } else { cleaned };
-    if library::is_image(Path::new(stem)) {
-        return stem.to_string();
+    cleaned.trim_matches(['-', '.']).to_string()
+}
+
+/// The name the address `url` gives its image, without extension, and the
+/// extension: the one of the address when it is an image's, else the one
+/// `mime` calls for.
+fn address_name(url: &str, mime: &str) -> (String, String) {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let last = path.rsplit('/').next().unwrap_or("");
+    let cleaned = clean(&percent_decode(last));
+    let name = if cleaned.is_empty() {
+        "image".to_string()
+    } else {
+        cleaned
+    };
+    if library::is_image(Path::new(&name))
+        && let Some((stem, extension)) = name.rsplit_once('.')
+    {
+        return (stem.to_string(), extension.to_string());
     }
-    format!("{stem}.{}", extension_of(mime).unwrap_or("jpg"))
+    (name, extension_of(mime).unwrap_or("jpg").to_string())
+}
+
+/// The name, without extension, wally gives the image of `url` when none is
+/// chosen and no prefix is set.
+pub fn suggested_name(url: &str) -> String {
+    address_name(url, "").0
+}
+
+/// The file name to save the image of `url`, of MIME type `mime`, as.
+fn file_name(url: &str, mime: &str, naming: Naming) -> String {
+    let (stem, extension) = address_name(url, mime);
+    match naming {
+        Naming::Prefix(prefix) => format!("{}{stem}.{extension}", clean(prefix)),
+        Naming::Named(name) => {
+            let name = clean(name);
+            if name.is_empty() {
+                format!("{stem}.{extension}")
+            } else if library::is_image(Path::new(&name)) {
+                name
+            } else {
+                format!("{name}.{extension}")
+            }
+        }
+    }
 }
 
 /// `text` with its `%XX` escapes decoded, kept as is where they are not UTF-8.
@@ -422,12 +466,12 @@ fn fetch_image(url: &str) -> Result<(Vec<u8>, String)> {
     Ok((bytes, mime))
 }
 
-/// Downloads the image at `url` into `folder`, created if missing, and
-/// returns where it landed. Refuses what is not an image.
-pub fn download(url: &str, folder: &Path) -> Result<PathBuf> {
+/// Downloads the image at `url` into `folder`, created if missing, named as
+/// `naming` says, and returns where it landed. Refuses what is not an image.
+pub fn download(url: &str, folder: &Path, naming: Naming) -> Result<PathBuf> {
     let (bytes, mime) = fetch_image(url)?;
     fs::create_dir_all(folder).with_context(|| format!("cannot create {}", folder.display()))?;
-    let path = free_path(folder, &file_name(url, &mime));
+    let path = free_path(folder, &file_name(url, &mime, naming));
     let draft = path.with_extension("part");
     fs::write(&draft, &bytes).with_context(|| format!("cannot write {}", draft.display()))?;
     fs::rename(&draft, &path)?;
@@ -477,18 +521,50 @@ mod tests {
     #[test]
     fn the_file_name_comes_from_the_url_and_the_type() {
         assert_eq!(
-            file_name("https://x/a/For%C3%AAt%20brume.JPG?w=2000", ""),
+            file_name(
+                "https://x/a/For%C3%AAt%20brume.JPG?w=2000",
+                "",
+                Naming::Prefix("")
+            ),
             "Forêt-brume.JPG"
         );
         assert_eq!(
-            file_name("https://x/photo-123?id=4", "image/webp"),
+            file_name("https://x/photo-123?id=4", "image/webp", Naming::Prefix("")),
             "photo-123.webp"
         );
-        assert_eq!(file_name("https://x/", "image/png; q=1"), "image.png");
         assert_eq!(
-            file_name("https://x/page.php", "image/jpeg"),
+            file_name("https://x/", "image/png; q=1", Naming::Prefix("")),
+            "image.png"
+        );
+        assert_eq!(
+            file_name("https://x/page.php", "image/jpeg", Naming::Prefix("")),
             "page.php.jpg"
         );
+    }
+
+    #[test]
+    fn a_prefix_goes_before_the_name_of_the_address_only() {
+        let url = "https://x/Site%204.jpg";
+        assert_eq!(file_name(url, "", Naming::Prefix("zzz_")), "zzz_Site-4.jpg");
+        assert_eq!(
+            file_name(
+                url,
+                "",
+                Naming::Named("people_activism_christian-des-pallieres_04")
+            ),
+            "people_activism_christian-des-pallieres_04.jpg"
+        );
+        assert_eq!(file_name(url, "", Naming::Named("sea.png")), "sea.png");
+        assert_eq!(file_name(url, "", Naming::Named(" / ")), "Site-4.jpg");
+        assert_eq!(
+            file_name(
+                "https://x/photo?id=4",
+                "image/webp",
+                Naming::Named("photo à trier")
+            ),
+            "photo-à-trier.webp"
+        );
+        assert_eq!(suggested_name(url), "Site-4");
     }
 
     #[test]
@@ -515,7 +591,7 @@ mod tests {
             "https://x/a%20b.jpg?w=1&h=2#top"
         );
         assert_eq!(
-            file_name(&encode_url("https://x/Site 4.jpg"), ""),
+            file_name(&encode_url("https://x/Site 4.jpg"), "", Naming::Prefix("")),
             "Site-4.jpg"
         );
     }

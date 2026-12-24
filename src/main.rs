@@ -17,7 +17,7 @@ use wally::engine::{self, Targets};
 use wally::marks::{Mark, Marks};
 use wally::protocol::{self, Status, Target};
 use wally::rotation::State;
-use wally::web::{self, MinSize, Provider};
+use wally::web::{self, MinSize, Naming, Provider};
 use wally::{banner, browse, daemon, launchd, library, paths};
 
 /// What the bare `wally help` lists after the commands.
@@ -215,17 +215,30 @@ enum Command {
         /// The folder the browser saves into, instead of the first source.
         #[arg(long, value_name = "FOLDER")]
         source: Option<String>,
+        /// What the name of an image added keeps before the name of its
+        /// address, instead of the `prefix` setting.
+        #[arg(long)]
+        prefix: Option<String>,
     },
     /// Download an image of the web into a source.
     ///
     /// Into the first source by default. The file keeps the name the address
-    /// gives it, numbered when it is taken.
+    /// gives it, after the `prefix` setting, unless --name gives another;
+    /// numbered when it is taken.
     Add {
         /// The address of the image, as `wally find --urls` prints it.
         url: String,
         /// The folder to save it in, instead of the first source.
         #[arg(long, value_name = "FOLDER")]
         source: Option<String>,
+        /// The name to save it under, the extension added if missing; no
+        /// prefix then.
+        #[arg(long)]
+        name: Option<String>,
+        /// What its name starts with before the name of its address, instead
+        /// of the `prefix` setting.
+        #[arg(long, conflicts_with = "name")]
+        prefix: Option<String>,
         /// Put it on a screen right away.
         #[arg(long)]
         set: bool,
@@ -244,6 +257,9 @@ enum Command {
     ///               counts minutes (10s at least)
     ///   order       r or random (each image once before any twice), s or sequential
     ///   screens     d or distinct (an image per screen), s or same
+    ///   prefix      what the name of an image added from the web starts with
+    ///               when it keeps the name of its address, such as zzz_;
+    ///               none by default
     ///
     /// The daemon follows every change, no restart needed.
     #[command(verbatim_doc_comment, about = "Show or change the configuration")]
@@ -271,12 +287,12 @@ enum Settings {
     Edit,
     /// Print one setting.
     Get {
-        /// interval, order, screens or recursive.
+        /// interval, order, screens, recursive or prefix.
         key: Key,
     },
     /// Change one setting.
     Set {
-        /// interval, order, screens or recursive.
+        /// interval, order, screens, recursive or prefix.
         key: Key,
         /// The new value.
         value: String,
@@ -381,6 +397,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             json,
             provider,
             source,
+            prefix,
         } => find(
             provider,
             &words,
@@ -388,13 +405,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
             page,
             Output::of(list, urls, json),
             source.as_deref(),
+            prefix,
         ),
         Command::Add {
             url,
             source,
+            name,
+            prefix,
             set,
             screen,
-        } => add(&url, source.as_deref(), set, screen.as_deref()),
+        } => {
+            let prefix = match name {
+                Some(_) => String::new(),
+                None => prefix_or_setting(prefix)?,
+            };
+            let naming = match &name {
+                Some(name) => Naming::Named(name),
+                None => Naming::Prefix(&prefix),
+            };
+            add(&url, source.as_deref(), naming, set, screen.as_deref())
+        }
         Command::Settings { action } => settings(action.unwrap_or(Settings::Show)),
         Command::Daemon { action } => daemon_command(action),
         Command::Banner => {
@@ -826,6 +856,7 @@ fn find(
     page: usize,
     output: Output,
     source: Option<&str>,
+    prefix: Option<String>,
 ) -> Result<ExitCode> {
     let page = page.max(1);
     let hits = web::search(provider, words, min, page)?;
@@ -834,9 +865,12 @@ fn find(
         return Ok(ExitCode::FAILURE);
     }
     if output == Output::Browser {
-        let folder = destination(source)?;
+        let saving = browse::Saving {
+            folder: destination(source)?,
+            prefix: prefix_or_setting(prefix)?,
+        };
         let show = |image: &Path| put_on_screen(image, None);
-        browse::run(provider, words, min, page, hits, folder, &show)?;
+        browse::run(provider, words, min, page, hits, saving, &show)?;
         return Ok(ExitCode::SUCCESS);
     }
     if output == Output::Json {
@@ -894,6 +928,14 @@ impl Output {
     }
 }
 
+/// The prefix of the images added from the web: `prefix`, or the setting.
+fn prefix_or_setting(prefix: Option<String>) -> Result<String> {
+    match prefix {
+        Some(prefix) => Ok(prefix),
+        None => Ok(Config::load_or_init()?.prefix),
+    }
+}
+
 /// The folder images of the web are saved in: `source`, or the first source.
 fn destination(source: Option<&str>) -> Result<PathBuf> {
     match source {
@@ -907,8 +949,14 @@ fn destination(source: Option<&str>) -> Result<PathBuf> {
 }
 
 /// `wally add`.
-fn add(url: &str, source: Option<&str>, show: bool, which: Option<&str>) -> Result<ExitCode> {
-    let image = web::download(url, &destination(source)?)?;
+fn add(
+    url: &str,
+    source: Option<&str>,
+    naming: Naming,
+    show: bool,
+    which: Option<&str>,
+) -> Result<ExitCode> {
+    let image = web::download(url, &destination(source)?, naming)?;
     println!("{}", paths::tilde(&image));
     if show {
         return set(&image, which);

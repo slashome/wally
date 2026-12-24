@@ -22,7 +22,7 @@ use ratatui_image::protocol::Protocol;
 use ratatui_image::{Image, Resize};
 
 use crate::paths;
-use crate::web::{self, Details, Hit, MinSize, Provider};
+use crate::web::{self, Details, Hit, MinSize, Naming, Provider};
 
 /// How close to the end of the list the selection gets before the next page
 /// of results loads.
@@ -99,12 +99,21 @@ struct Preview {
     image: Option<Protocol>,
 }
 
+/// Where and how the browser saves the images chosen.
+pub struct Saving {
+    /// The folder they go to.
+    pub folder: PathBuf,
+    /// What their name starts with when it is not chosen by hand.
+    pub prefix: String,
+}
+
 /// The state of the browser.
 struct Browser<'a> {
     provider: Provider,
     words: &'a [String],
     min: MinSize,
-    folder: PathBuf,
+    saving: Saving,
+    renaming: Option<String>,
     entries: Vec<Entry>,
     table: TableState,
     last_page: usize,
@@ -116,26 +125,27 @@ struct Browser<'a> {
 }
 
 /// Opens the browser on `hits`, page `page` of what `provider` found for
-/// `words` at least `min` in size, and saves the images chosen into `folder`.
-/// `show` puts an image on the first screen and says where it went.
+/// `words` at least `min` in size, and saves the images chosen as `saving`
+/// says. `show` puts an image on the first screen and says where it went.
 pub fn run(
     provider: Provider,
     words: &[String],
     min: MinSize,
     page: usize,
     hits: Vec<Hit>,
-    folder: PathBuf,
+    saving: Saving,
     show: &dyn Fn(&Path) -> Result<String>,
 ) -> Result<()> {
     let mut terminal = ratatui::init();
     let picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
     let (sender, receiver) = mpsc::channel();
-    let status = format!("adds go to {}", paths::tilde(&folder));
+    let status = format!("adds go to {}", paths::tilde(&saving.folder));
     let mut browser = Browser {
         provider,
         words,
         min,
-        folder,
+        saving,
+        renaming: None,
         entries: Vec::new(),
         table: TableState::default(),
         last_page: page,
@@ -303,24 +313,53 @@ impl Browser<'_> {
 
     /// Acts on `key`; false when it leaves the browser.
     fn key(&mut self, key: KeyEvent) -> bool {
+        if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            return false;
+        }
+        if self.renaming.is_some() {
+            self.rename_key(key.code);
+            return true;
+        }
         let last = self.entries.len().saturating_sub(1);
         let selected = self.table.selected().unwrap_or(0);
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => return false,
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return false,
             KeyCode::Down | KeyCode::Char('j') => self.select(selected + 1),
             KeyCode::Up | KeyCode::Char('k') => self.select(selected.saturating_sub(1)),
             KeyCode::PageDown => self.select(selected + PAGE_STEP),
             KeyCode::PageUp => self.select(selected.saturating_sub(PAGE_STEP)),
             KeyCode::Home | KeyCode::Char('g') => self.select(0),
             KeyCode::End | KeyCode::Char('G') => self.select(last),
-            KeyCode::Enter => self.add(Then::Keep),
-            KeyCode::Char('s') => self.add(Then::Show),
+            KeyCode::Enter => self.add(Then::Keep, None),
+            KeyCode::Char('s') => self.add(Then::Show, None),
+            KeyCode::Char('r') => {
+                self.renaming = self.selected().map(|e| web::suggested_name(&e.hit.image));
+            }
             KeyCode::Char('o') => self.open(|hit| hit.image.clone()),
             KeyCode::Char('p') => self.open(|hit| hit.page.clone()),
             _ => {}
         }
         true
+    }
+
+    /// Edits the name typed for the selected image: Enter adds it under that
+    /// name, Escape gives up.
+    fn rename_key(&mut self, code: KeyCode) {
+        let Some(name) = self.renaming.as_mut() else {
+            return;
+        };
+        match code {
+            KeyCode::Char(c) => name.push(c),
+            KeyCode::Backspace => {
+                name.pop();
+            }
+            KeyCode::Esc => self.renaming = None,
+            KeyCode::Enter => {
+                let name = self.renaming.take().unwrap_or_default();
+                self.add(Then::Keep, Some(name));
+            }
+            _ => {}
+        }
     }
 
     /// Selects the row at `index`, kept within the list, and loads more when
@@ -338,18 +377,27 @@ impl Browser<'_> {
     }
 
     /// Downloads the selected image into the folder, in the background.
-    fn add(&mut self, then: Then) {
+    /// Downloads the selected image into the folder, in the background: under
+    /// `name` when one was typed and differs from the one suggested, else
+    /// under the name of its address after the prefix.
+    fn add(&mut self, then: Then, name: Option<String>) {
         let Some(entry) = self.selected() else {
             return;
         };
-        let (reports, image, folder) = (
+        let image = entry.hit.image.clone();
+        let name = name.filter(|n| *n != web::suggested_name(&image));
+        let (reports, folder, prefix) = (
             self.reports.clone(),
-            entry.hit.image.clone(),
-            self.folder.clone(),
+            self.saving.folder.clone(),
+            self.saving.prefix.clone(),
         );
         self.status = format!("downloading {}…", entry.hit.site());
         thread::spawn(move || {
-            let _ = reports.send(Report::Added(web::download(&image, &folder), then));
+            let naming = match &name {
+                Some(name) => Naming::Named(name),
+                None => Naming::Prefix(&prefix),
+            };
+            let _ = reports.send(Report::Added(web::download(&image, &folder, naming), then));
         });
     }
 
@@ -490,9 +538,20 @@ impl Browser<'_> {
 
     /// The line of keys, and what happened last.
     fn footer(&self) -> Line<'_> {
+        if let Some(name) = &self.renaming {
+            return Line::from(vec![
+                Span::from("name: ").bold(),
+                Span::from(format!("{name}▏  ")),
+                Span::from("⏎").bold(),
+                Span::from(" add  "),
+                Span::from("esc").bold(),
+                Span::from(" cancel"),
+            ]);
+        }
         let keys = [
             ("↑↓", "move"),
             ("⏎", "add"),
+            ("r", "add as…"),
             ("s", "add and show"),
             ("o", "open image"),
             ("p", "open page"),

@@ -56,6 +56,10 @@ pub struct Config {
     pub order: Order,
     /// Whether the screens share an image.
     pub screens: Spread,
+    /// What the name of an image added from the web starts with, when it
+    /// keeps the name its address gives it, such as `zzz_`.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
 }
 
 impl Default for Config {
@@ -66,6 +70,7 @@ impl Default for Config {
             interval: "30m".into(),
             order: Order::Random,
             screens: Spread::Distinct,
+            prefix: String::new(),
         }
     }
 }
@@ -81,11 +86,19 @@ pub enum Key {
     Screens,
     /// `recursive`.
     Recursive,
+    /// `prefix`.
+    Prefix,
 }
 
 impl Key {
     /// Every key, in the order the help lists them.
-    pub const ALL: [Key; 4] = [Key::Interval, Key::Order, Key::Screens, Key::Recursive];
+    pub const ALL: [Key; 5] = [
+        Key::Interval,
+        Key::Order,
+        Key::Screens,
+        Key::Recursive,
+        Key::Prefix,
+    ];
 
     /// The key as written in the file.
     pub fn name(self) -> &'static str {
@@ -94,6 +107,7 @@ impl Key {
             Key::Order => "order",
             Key::Screens => "screens",
             Key::Recursive => "recursive",
+            Key::Prefix => "prefix",
         }
     }
 }
@@ -209,6 +223,7 @@ impl Config {
             Key::Order => self.order.to_string(),
             Key::Screens => self.screens.to_string(),
             Key::Recursive => self.recursive.to_string(),
+            Key::Prefix => self.prefix.clone(),
         }
     }
 
@@ -225,6 +240,12 @@ impl Config {
                 self.recursive = value
                     .parse()
                     .with_context(|| format!("`{value}` is not true or false"))?
+            }
+            Key::Prefix => {
+                if value.contains('/') {
+                    bail!("a prefix cannot hold `/`");
+                }
+                self.prefix = value.to_string();
             }
         }
         Ok(())
@@ -383,6 +404,19 @@ mod tests {
         assert!("colour".parse::<Key>().is_err());
         config.set(Key::Screens, "same").unwrap();
         assert_eq!(config.get(Key::Screens), "same");
+        assert!(config.set(Key::Prefix, "to/sort_").is_err());
+        config.set(Key::Prefix, "zzz_").unwrap();
+        assert_eq!(config.get(Key::Prefix), "zzz_");
+    }
+
+    #[test]
+    fn an_empty_prefix_is_not_written() {
+        let mut config = Config::default();
+        assert!(!serde_saphyr::to_string(&config).unwrap().contains("prefix"));
+        config.prefix = "zzz_".into();
+        let written = serde_saphyr::to_string(&config).unwrap();
+        assert!(written.contains("prefix: zzz_"));
+        assert_eq!(Config::parse(&written).unwrap().prefix, "zzz_");
     }
 
     #[test]
