@@ -71,6 +71,8 @@ To build it from source, with the Swift toolchain of the Xcode Command Line Tool
 | `wally favorite [image]`, `wally ban [image]` | show an image more often, or never again; the image on screen by default (`--screen`, `--off`) |
 | `wally history` | the images shown lately, newest first (`--limit`, `--paths`, `--json`) |
 | `wally search <words>` | images whose file name contains every word (`--paths`, `--json`, `--regex`, `--deep`) |
+| `wally find <words>` | large, wide images of the web, from Bing Images with no account (`--page`, `--urls`, `--json`, `--provider`) |
+| `wally add <url>` | download an image of the web into the first source (`--source`, `--set`, `--screen`) |
 | `wally settings` | print the configuration; `get`, `set`, `edit`, `path`, `source add\|remove` |
 | `wally daemon` | `install`, `uninstall`, `start`, `stop`, `restart` |
 | `wally help [command]` | the help, the banner included |
