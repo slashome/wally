@@ -17,6 +17,7 @@ use wally::engine::{self, Targets};
 use wally::marks::{Mark, Marks};
 use wally::protocol::{self, Status, Target};
 use wally::rotation::State;
+use wally::web::{self, Provider};
 use wally::{banner, daemon, launchd, library, paths};
 
 /// What the bare `wally help` lists after the commands.
@@ -39,7 +40,9 @@ Examples
   wally daemon install           start at login, change every interval
   wally show                     which image is on which screen
   wally next                     change now
-  wally search forest            images whose name contains \"forest\"";
+  wally search forest            images whose name contains \"forest\"
+  wally find misty forest        large, wide images of the web
+  wally add <url> --set          download one into a source and show it";
 
 /// Wally rotates your wallpapers, screen by screen.
 #[derive(Parser)]
@@ -179,6 +182,46 @@ enum Command {
         #[arg(long)]
         deep: bool,
     },
+    /// Find large, wide images on the web.
+    ///
+    /// Asks a search engine, Bing Images by default, with no account needed,
+    /// for images of wallpaper size and wide aspect. `wally add` downloads
+    /// one of them.
+    Find {
+        /// What to look for.
+        #[arg(required = true)]
+        words: Vec<String>,
+        /// The page of results, 35 images each.
+        #[arg(long, default_value_t = 1)]
+        page: usize,
+        /// The image addresses instead of their titles.
+        #[arg(long, conflicts_with = "json")]
+        urls: bool,
+        /// JSON output (title, image, page, thumbnail, site).
+        #[arg(long)]
+        json: bool,
+        /// The search engine: bing.
+        #[arg(long, short, default_value_t)]
+        provider: Provider,
+    },
+    /// Download an image of the web into a source.
+    ///
+    /// Into the first source by default. The file keeps the name the address
+    /// gives it, numbered when it is taken.
+    Add {
+        /// The address of the image, as `wally find --urls` prints it.
+        url: String,
+        /// The folder to save it in, instead of the first source.
+        #[arg(long, value_name = "FOLDER")]
+        source: Option<String>,
+        /// Put it on a screen right away.
+        #[arg(long)]
+        set: bool,
+        /// With --set, the screen: its number in `wally show`, or part of its
+        /// name; the first one by default.
+        #[arg(long, short, requires = "set")]
+        screen: Option<String>,
+    },
     /// Show or change the configuration
     ///
     /// The configuration lives in ~/.config/wally/config.yaml:
@@ -317,6 +360,19 @@ fn run(cli: Cli) -> Result<ExitCode> {
             regex,
             deep,
         } => search(&words, paths, json, regex, deep),
+        Command::Find {
+            words,
+            page,
+            urls,
+            json,
+            provider,
+        } => find(provider, &words, page, urls, json),
+        Command::Add {
+            url,
+            source,
+            set,
+            screen,
+        } => add(&url, source.as_deref(), set, screen.as_deref()),
         Command::Settings { action } => settings(action.unwrap_or(Settings::Show)),
         Command::Daemon { action } => daemon_command(action),
         Command::Banner => {
@@ -729,6 +785,65 @@ fn search(words: &[String], full: bool, json: bool, regex: bool, deep: bool) -> 
     } else {
         ExitCode::SUCCESS
     })
+}
+
+/// `wally find`.
+fn find(
+    provider: Provider,
+    words: &[String],
+    page: usize,
+    urls: bool,
+    json: bool,
+) -> Result<ExitCode> {
+    let hits = web::search(provider, words, page.max(1))?;
+    if json {
+        let value: Vec<_> = hits
+            .iter()
+            .map(|h| {
+                json!({
+                    "title": h.title,
+                    "image": h.image,
+                    "page": h.page,
+                    "thumbnail": h.thumbnail,
+                    "site": h.site(),
+                })
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        let mut out = io::stdout().lock();
+        let width = hits.iter().map(|h| h.site().len()).max().unwrap_or(0);
+        for (n, hit) in hits.iter().enumerate() {
+            if urls {
+                writeln!(out, "{}", hit.image)?;
+            } else {
+                writeln!(out, "{:>2}  {:<width$}  {}", n + 1, hit.site(), hit.title)?;
+            }
+        }
+    }
+    Ok(if hits.is_empty() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// `wally add`.
+fn add(url: &str, source: Option<&str>, show: bool, which: Option<&str>) -> Result<ExitCode> {
+    let folder = match source {
+        Some(folder) => absolute(&paths::expand(folder))?,
+        None => Config::load_or_init()?
+            .source_paths()
+            .into_iter()
+            .next()
+            .context("no source to save the image in: `wally settings source add <folder>`")?,
+    };
+    let image = web::download(url, &folder)?;
+    println!("{}", paths::tilde(&image));
+    if show {
+        return set(&image, which);
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `folder` as the daemon reads it: relative to the current directory
