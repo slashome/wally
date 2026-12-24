@@ -20,7 +20,7 @@ use ratatui_image::protocol::Protocol;
 use ratatui_image::{Image, Resize};
 
 use crate::paths;
-use crate::web::{self, Details, Hit, Provider};
+use crate::web::{self, Details, Hit, MinSize, Provider};
 
 /// How close to the end of the list the selection gets before the next page
 /// of results loads.
@@ -93,6 +93,7 @@ struct Preview {
 struct Browser<'a> {
     provider: Provider,
     words: &'a [String],
+    min: MinSize,
     folder: PathBuf,
     entries: Vec<Entry>,
     table: TableState,
@@ -105,11 +106,12 @@ struct Browser<'a> {
 }
 
 /// Opens the browser on `hits`, page `page` of what `provider` found for
-/// `words`, and saves the images chosen into `folder`. `show` puts an image on
+/// `words` at least `min` in size, and saves the images chosen into `folder`. `show` puts an image on
 /// the first screen and says where it went.
 pub fn run(
     provider: Provider,
     words: &[String],
+    min: MinSize,
     page: usize,
     hits: Vec<Hit>,
     folder: PathBuf,
@@ -122,6 +124,7 @@ pub fn run(
     let mut browser = Browser {
         provider,
         words,
+        min,
         folder,
         entries: Vec::new(),
         table: TableState::default(),
@@ -199,9 +202,14 @@ impl Browser<'_> {
         }
         self.loading = true;
         let page = self.last_page + 1;
-        let (reports, provider, words) = (self.reports.clone(), self.provider, self.words.to_vec());
+        let (reports, provider, words, min) = (
+            self.reports.clone(),
+            self.provider,
+            self.words.to_vec(),
+            self.min,
+        );
         thread::spawn(move || {
-            let _ = reports.send(Report::Page(page, web::search(provider, &words, page)));
+            let _ = reports.send(Report::Page(page, web::search(provider, &words, min, page)));
         });
     }
 
@@ -338,9 +346,10 @@ impl Browser<'_> {
             (false, false) => "",
         };
         let title = format!(
-            " {} · {} · {} images{more} ",
+            " {} · {} · {}+ · {} images{more} ",
             self.words.join(" "),
             self.provider,
+            self.min,
             self.entries.len()
         );
         let table = Table::new(

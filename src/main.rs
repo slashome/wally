@@ -17,7 +17,7 @@ use wally::engine::{self, Targets};
 use wally::marks::{Mark, Marks};
 use wally::protocol::{self, Status, Target};
 use wally::rotation::State;
-use wally::web::{self, Provider};
+use wally::web::{self, MinSize, Provider};
 use wally::{banner, browse, daemon, launchd, library, paths};
 
 /// What the bare `wally help` lists after the commands.
@@ -185,7 +185,7 @@ enum Command {
     /// Find large, wide images on the web.
     ///
     /// Asks a search engine, Bing Images by default, with no account needed,
-    /// for images of wallpaper size and wide aspect. In a terminal, opens a
+    /// for wide images of 1920x1080 at least (`--min`). In a terminal, opens a
     /// browser: the results on the left with their size and weight, a preview
     /// on the right, Enter to add one to the first source, s to add it and
     /// show it. Otherwise lists them; `wally add` downloads one.
@@ -193,6 +193,9 @@ enum Command {
         /// What to look for.
         #[arg(required = true)]
         words: Vec<String>,
+        /// The smallest size, width x height.
+        #[arg(long, value_name = "SIZE", default_value_t)]
+        min: MinSize,
         /// The page of results, 35 images each.
         #[arg(long, default_value_t = 1)]
         page: usize,
@@ -370,6 +373,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => search(&words, paths, json, regex, deep),
         Command::Find {
             words,
+            min,
             page,
             list,
             urls,
@@ -379,6 +383,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         } => find(
             provider,
             &words,
+            min,
             page,
             Output::of(list, urls, json),
             source.as_deref(),
@@ -816,12 +821,13 @@ fn search(words: &[String], full: bool, json: bool, regex: bool, deep: bool) -> 
 fn find(
     provider: Provider,
     words: &[String],
+    min: MinSize,
     page: usize,
     output: Output,
     source: Option<&str>,
 ) -> Result<ExitCode> {
     let page = page.max(1);
-    let hits = web::search(provider, words, page)?;
+    let hits = web::search(provider, words, min, page)?;
     if hits.is_empty() {
         eprintln!("wally: no image found");
         return Ok(ExitCode::FAILURE);
@@ -829,7 +835,7 @@ fn find(
     if output == Output::Browser {
         let folder = destination(source)?;
         let show = |image: &Path| put_on_screen(image, None);
-        browse::run(provider, words, page, hits, folder, &show)?;
+        browse::run(provider, words, min, page, hits, folder, &show)?;
         return Ok(ExitCode::SUCCESS);
     }
     if output == Output::Json {

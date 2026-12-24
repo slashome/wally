@@ -72,6 +72,44 @@ impl fmt::Display for Provider {
     }
 }
 
+/// The smallest size a result may have, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinSize {
+    /// The smallest width.
+    pub width: u32,
+    /// The smallest height.
+    pub height: u32,
+}
+
+impl Default for MinSize {
+    fn default() -> Self {
+        MinSize {
+            width: 1920,
+            height: 1080,
+        }
+    }
+}
+
+impl FromStr for MinSize {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let parsed = s
+            .split_once(['x', 'X', '×'])
+            .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
+        match parsed {
+            Some((width, height)) if width > 0 && height > 0 => Ok(MinSize { width, height }),
+            _ => bail!("`{s}` is not a size: width x height, such as 2560x1440"),
+        }
+    }
+}
+
+impl fmt::Display for MinSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
 /// An image a search found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Hit {
@@ -114,23 +152,29 @@ fn agent() -> Agent {
         .into()
 }
 
-/// The images `provider` finds for `words`, large and wide, on the page of
-/// results `page` (the first is 1).
-pub fn search(provider: Provider, words: &[String], page: usize) -> Result<Vec<Hit>> {
+/// The images `provider` finds for `words`, wide and at least `min` in size,
+/// on the page of results `page` (the first is 1).
+pub fn search(provider: Provider, words: &[String], min: MinSize, page: usize) -> Result<Vec<Hit>> {
     match provider {
-        Provider::Bing => bing(words, page),
+        Provider::Bing => bing(words, min, page),
     }
 }
 
-/// Asks Bing Images, filtered on wallpaper size and wide aspect.
-fn bing(words: &[String], page: usize) -> Result<Vec<Hit>> {
+/// Asks Bing Images, filtered on a minimum size and a wide aspect.
+fn bing(words: &[String], min: MinSize, page: usize) -> Result<Vec<Hit>> {
     let first = page.saturating_sub(1) * PAGE_SIZE;
     let html = agent()
         .get("https://www.bing.com/images/async")
         .query("q", words.join(" "))
         .query("first", first.to_string())
         .query("count", PAGE_SIZE.to_string())
-        .query("qft", "+filterui:imagesize-wallpaper+filterui:aspect-wide")
+        .query(
+            "qft",
+            format!(
+                "+filterui:imagesize-custom_{}_{}+filterui:aspect-wide",
+                min.width, min.height
+            ),
+        )
         .query("mmasync", "1")
         .call()
         .context("Bing did not answer")?
@@ -171,9 +215,9 @@ fn parse_bing(html: &str) -> Result<Vec<Hit>> {
         };
         hits.push(Hit {
             title: html_escape::decode_html_entities(m.t.trim()).into_owned(),
-            image: m.murl,
-            page: m.purl,
-            thumbnail: m.turl,
+            image: encode_url(&m.murl),
+            page: encode_url(&m.purl),
+            thumbnail: encode_url(&m.turl),
         });
     }
     Ok(hits)
@@ -245,6 +289,20 @@ pub fn human_size(bytes: u64) -> String {
     } else {
         format!("{:.1} MB", b / KB / KB)
     }
+}
+
+/// `url` with the characters an address may not hold raw, such as spaces and
+/// accents, percent-encoded; the escapes already there are kept.
+fn encode_url(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for byte in url.bytes() {
+        if byte.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// The extension of an image of MIME type `mime`, if macOS can show it.
@@ -420,6 +478,39 @@ mod tests {
         fs::write(dir.path().join("a.jpg"), b"").unwrap();
         fs::write(dir.path().join("a-2.jpg"), b"").unwrap();
         assert_eq!(free_path(dir.path(), "a.jpg"), dir.path().join("a-3.jpg"));
+    }
+
+    #[test]
+    fn an_address_is_encoded_where_it_has_to_be() {
+        assert_eq!(
+            encode_url("https://x/2025-09/Site 4.jpg"),
+            "https://x/2025-09/Site%204.jpg"
+        );
+        assert_eq!(
+            encode_url("https://x/Clémence.jpg"),
+            "https://x/Cl%C3%A9mence.jpg"
+        );
+        assert_eq!(
+            encode_url("https://x/a%20b.jpg?w=1&h=2#top"),
+            "https://x/a%20b.jpg?w=1&h=2#top"
+        );
+        assert_eq!(
+            file_name(&encode_url("https://x/Site 4.jpg"), ""),
+            "Site-4.jpg"
+        );
+    }
+
+    #[test]
+    fn a_minimum_size_is_a_width_by_a_height() {
+        let size = "2560x1440".parse::<MinSize>().unwrap();
+        assert_eq!((size.width, size.height), (2560, 1440));
+        assert_eq!(
+            "3840 × 2160".parse::<MinSize>().unwrap().to_string(),
+            "3840x2160"
+        );
+        assert!("2560".parse::<MinSize>().is_err());
+        assert!("0x1080".parse::<MinSize>().is_err());
+        assert_eq!(MinSize::default().to_string(), "1920x1080");
     }
 
     #[test]
