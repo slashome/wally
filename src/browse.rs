@@ -9,6 +9,8 @@ use std::thread;
 use std::time::Duration;
 
 use anyhow::Result;
+use image::DynamicImage;
+use image::imageops::FilterType;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect, Size};
 use ratatui::style::{Modifier, Style, Stylize};
@@ -28,6 +30,10 @@ const LOOKAHEAD: usize = 5;
 
 /// How many rows Page Up and Page Down move.
 const PAGE_STEP: usize = 10;
+
+/// The largest an original is kept in memory for its preview, in pixels.
+const PREVIEW_WIDTH: u32 = 2560;
+const PREVIEW_HEIGHT: u32 = 1600;
 
 /// How long the browser waits for a key before it looks at the reports.
 const TICK: Duration = Duration::from_millis(50);
@@ -49,6 +55,8 @@ enum Report {
     Details(usize, Option<Details>),
     /// The thumbnail of the result at an index, encoded.
     Thumbnail(usize, Option<Vec<u8>>),
+    /// The image of the result at an index, full size or nearly.
+    Original(usize, Option<DynamicImage>),
     /// An image downloaded, or why not.
     Added(Result<PathBuf>, Then),
 }
@@ -79,6 +87,8 @@ struct Entry {
     details: Fetch<Details>,
     /// Its thumbnail, encoded.
     thumbnail: Fetch<Vec<u8>>,
+    /// The image itself, once the result has been selected.
+    original: Option<Fetch<DynamicImage>>,
 }
 
 /// The preview on screen: the result it shows, the area it was fitted to, and
@@ -106,8 +116,8 @@ struct Browser<'a> {
 }
 
 /// Opens the browser on `hits`, page `page` of what `provider` found for
-/// `words` at least `min` in size, and saves the images chosen into `folder`. `show` puts an image on
-/// the first screen and says where it went.
+/// `words` at least `min` in size, and saves the images chosen into `folder`.
+/// `show` puts an image on the first screen and says where it went.
 pub fn run(
     provider: Provider,
     words: &[String],
@@ -136,7 +146,7 @@ pub fn run(
         reports: sender,
     };
     browser.append(hits);
-    browser.table.select(Some(0));
+    browser.select(0);
     let outcome = browser.event_loop(&mut terminal, &picker, &receiver, show);
     ratatui::restore();
     outcome
@@ -175,6 +185,7 @@ impl Browser<'_> {
                 hit,
                 details: Fetch::Pending,
                 thumbnail: Fetch::Pending,
+                original: None,
             });
         }
     }
@@ -191,6 +202,35 @@ impl Browser<'_> {
         thread::spawn(move || {
             let thumbnail = web::thumbnail(&hit).ok();
             let _ = reports.send(Report::Thumbnail(index, thumbnail));
+        });
+    }
+
+    /// Fetches the image of the selected result in the background, scaled
+    /// down to what a preview can show, unless it was already asked for.
+    fn fetch_original(&mut self) {
+        let Some(index) = self.table.selected() else {
+            return;
+        };
+        let Some(entry) = self.entries.get_mut(index) else {
+            return;
+        };
+        if entry.original.is_some() {
+            return;
+        }
+        entry.original = Some(Fetch::Pending);
+        let (reports, url) = (self.reports.clone(), entry.hit.image.clone());
+        thread::spawn(move || {
+            let image = web::original(&url)
+                .ok()
+                .and_then(|bytes| image::load_from_memory(&bytes).ok())
+                .map(|image| {
+                    if image.width() > PREVIEW_WIDTH || image.height() > PREVIEW_HEIGHT {
+                        image.thumbnail(PREVIEW_WIDTH, PREVIEW_HEIGHT)
+                    } else {
+                        image
+                    }
+                });
+            let _ = reports.send(Report::Original(index, image));
         });
     }
 
@@ -240,6 +280,14 @@ impl Browser<'_> {
                     self.preview = None;
                 }
             }
+            Report::Original(index, image) => {
+                if let Some(entry) = self.entries.get_mut(index) {
+                    entry.original = Some(image.into());
+                }
+                if self.preview.as_ref().is_some_and(|p| p.index == index) {
+                    self.preview = None;
+                }
+            }
             Report::Added(Ok(image), Then::Keep) => {
                 self.status = format!("added {}", paths::tilde(&image));
             }
@@ -268,7 +316,8 @@ impl Browser<'_> {
             KeyCode::End | KeyCode::Char('G') => self.select(last),
             KeyCode::Enter => self.add(Then::Keep),
             KeyCode::Char('s') => self.add(Then::Show),
-            KeyCode::Char('o') => self.open_page(),
+            KeyCode::Char('o') => self.open(|hit| hit.image.clone()),
+            KeyCode::Char('p') => self.open(|hit| hit.page.clone()),
             _ => {}
         }
         true
@@ -279,6 +328,7 @@ impl Browser<'_> {
     fn select(&mut self, index: usize) {
         self.table
             .select(Some(index.min(self.entries.len().saturating_sub(1))));
+        self.fetch_original();
         self.load_more();
     }
 
@@ -303,14 +353,15 @@ impl Browser<'_> {
         });
     }
 
-    /// Opens the page of the selected image in the browser.
-    fn open_page(&mut self) {
-        let Some(page) = self.selected().map(|e| e.hit.page.clone()) else {
+    /// Opens the address `address` picks in the selected result, with the
+    /// application macOS gives it.
+    fn open(&mut self, address: fn(&Hit) -> String) {
+        let Some(url) = self.selected().map(|e| address(&e.hit)) else {
             return;
         };
-        self.status = match Command::new("open").arg(&page).status() {
-            Ok(s) if s.success() => format!("opened {page}"),
-            _ => format!("cannot open {page}"),
+        self.status = match Command::new("open").arg(&url).status() {
+            Ok(s) if s.success() => format!("opened {url}"),
+            _ => format!("cannot open {url}"),
         };
     }
 
@@ -370,14 +421,19 @@ impl Browser<'_> {
 
     /// Draws the preview of the selected result, its title and its page.
     fn draw_side(&mut self, frame: &mut Frame, area: Rect, picker: &Picker) {
-        let block = Block::bordered().title(" preview ");
+        let Some(index) = self.table.selected() else {
+            return;
+        };
+        let quality = match self.entries[index].original {
+            Some(Fetch::Ready(_)) => "full size",
+            Some(Fetch::Failed) => "thumbnail, the image itself cannot be read",
+            _ => "thumbnail, loading the image…",
+        };
+        let block = Block::bordered().title(format!(" preview · {quality} "));
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let [image_area, caption] =
             Layout::vertical([Constraint::Fill(1), Constraint::Length(3)]).areas(inner);
-        let Some(index) = self.table.selected() else {
-            return;
-        };
         if !self
             .preview
             .as_ref()
@@ -414,15 +470,21 @@ impl Browser<'_> {
         );
     }
 
-    /// The thumbnail of the result at `index`, fitted to `area` and encoded for
-    /// the terminal, when it has arrived.
+    /// The image of the result at `index`, or its thumbnail until it comes,
+    /// scaled to fill `area` and encoded for the terminal.
     fn encode(&self, index: usize, area: Rect, picker: &Picker) -> Option<Protocol> {
-        let Fetch::Ready(bytes) = &self.entries.get(index)?.thumbnail else {
-            return None;
+        let entry = self.entries.get(index)?;
+        let image = match (&entry.original, &entry.thumbnail) {
+            (Some(Fetch::Ready(original)), _) => original.clone(),
+            (_, Fetch::Ready(bytes)) => image::load_from_memory(bytes).ok()?,
+            _ => return None,
         };
-        let image = image::load_from_memory(bytes).ok()?;
         picker
-            .new_protocol(image, Size::new(area.width, area.height), Resize::Fit(None))
+            .new_protocol(
+                image,
+                Size::new(area.width, area.height),
+                Resize::Scale(Some(FilterType::Triangle)),
+            )
             .ok()
     }
 
@@ -432,7 +494,8 @@ impl Browser<'_> {
             ("↑↓", "move"),
             ("⏎", "add"),
             ("s", "add and show"),
-            ("o", "open page"),
+            ("o", "open image"),
+            ("p", "open page"),
             ("q", "quit"),
         ];
         let mut spans: Vec<Span> = keys

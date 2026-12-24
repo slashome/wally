@@ -188,7 +188,8 @@ enum Command {
     /// for wide images of 1920x1080 at least (`--min`). In a terminal, opens a
     /// browser: the results on the left with their size and weight, a preview
     /// on the right, Enter to add one to the first source, s to add it and
-    /// show it. Otherwise lists them; `wally add` downloads one.
+    /// show it, o to open the image, p its page. Otherwise lists them; `wally
+    /// add` downloads one.
     Find {
         /// What to look for.
         #[arg(required = true)]

@@ -265,12 +265,9 @@ fn total_of_range(range: &str) -> Option<u64> {
 /// The thumbnail of `hit`, sized for a preview, as encoded bytes: the
 /// thumbnail service of Bing scales its copies on demand.
 pub fn thumbnail(hit: &Hit) -> Result<Vec<u8>> {
-    let url = &hit.thumbnail;
-    let mut request = agent().get(url);
-    if url.contains(".mm.bing.net/th") {
-        request = request.query("w", "1200").query("h", "800").query("c", "7");
-    }
-    request
+    let url = preview_url(&hit.thumbnail);
+    agent()
+        .get(&url)
         .call()
         .with_context(|| format!("cannot reach {url}"))?
         .body_mut()
@@ -278,6 +275,16 @@ pub fn thumbnail(hit: &Hit) -> Result<Vec<u8>> {
         .limit(MAX_THUMBNAIL_BYTES)
         .read_to_vec()
         .with_context(|| format!("cannot read {url}"))
+}
+
+/// The address of a copy of `thumbnail` scaled to 1200x800, when it is one
+/// of Bing's.
+fn preview_url(thumbnail: &str) -> String {
+    if !thumbnail.contains(".mm.bing.net/th") {
+        return thumbnail.to_string();
+    }
+    let separator = if thumbnail.contains('?') { '&' } else { '?' };
+    format!("{thumbnail}{separator}w=1200&h=800&c=7")
 }
 
 /// `bytes` written for a person: `840 KB`, `4.2 MB`.
@@ -384,9 +391,15 @@ fn free_path(folder: &Path, name: &str) -> PathBuf {
         .expect("an unbounded range always yields a free name")
 }
 
-/// Downloads the image at `url` into `folder`, created if missing, and
-/// returns where it landed. Refuses what is not an image.
-pub fn download(url: &str, folder: &Path) -> Result<PathBuf> {
+/// The image at `url`, full size, as encoded bytes. Refuses what is not an
+/// image.
+pub fn original(url: &str) -> Result<Vec<u8>> {
+    fetch_image(url).map(|(bytes, _)| bytes)
+}
+
+/// The image at `url` as encoded bytes, and its MIME type when the server
+/// gives one. Refuses what is not an image macOS can show.
+fn fetch_image(url: &str) -> Result<(Vec<u8>, String)> {
     let mut response = agent()
         .get(url)
         .call()
@@ -406,6 +419,13 @@ pub fn download(url: &str, folder: &Path) -> Result<PathBuf> {
         .limit(MAX_IMAGE_BYTES)
         .read_to_vec()
         .with_context(|| format!("cannot download {url}"))?;
+    Ok((bytes, mime))
+}
+
+/// Downloads the image at `url` into `folder`, created if missing, and
+/// returns where it landed. Refuses what is not an image.
+pub fn download(url: &str, folder: &Path) -> Result<PathBuf> {
+    let (bytes, mime) = fetch_image(url)?;
     fs::create_dir_all(folder).with_context(|| format!("cannot create {}", folder.display()))?;
     let path = free_path(folder, &file_name(url, &mime));
     let draft = path.with_extension("part");
@@ -511,6 +531,19 @@ mod tests {
         assert!("2560".parse::<MinSize>().is_err());
         assert!("0x1080".parse::<MinSize>().is_err());
         assert_eq!(MinSize::default().to_string(), "1920x1080");
+    }
+
+    #[test]
+    fn a_bing_thumbnail_is_asked_for_at_preview_size() {
+        assert_eq!(
+            preview_url("https://ts1.mm.bing.net/th?id=OIP.Yn&pid=15.1"),
+            "https://ts1.mm.bing.net/th?id=OIP.Yn&pid=15.1&w=1200&h=800&c=7"
+        );
+        assert_eq!(
+            preview_url("https://tse2.mm.bing.net/th/id/OIP.Yn"),
+            "https://tse2.mm.bing.net/th/id/OIP.Yn?w=1200&h=800&c=7"
+        );
+        assert_eq!(preview_url("https://x/a.jpg"), "https://x/a.jpg");
     }
 
     #[test]
