@@ -18,7 +18,7 @@ use wally::marks::{Mark, Marks};
 use wally::protocol::{self, Status, Target};
 use wally::rotation::State;
 use wally::web::{self, Provider};
-use wally::{banner, daemon, launchd, library, paths};
+use wally::{banner, browse, daemon, launchd, library, paths};
 
 /// What the bare `wally help` lists after the commands.
 const AFTER_HELP: &str = "\
@@ -185,8 +185,10 @@ enum Command {
     /// Find large, wide images on the web.
     ///
     /// Asks a search engine, Bing Images by default, with no account needed,
-    /// for images of wallpaper size and wide aspect. `wally add` downloads
-    /// one of them.
+    /// for images of wallpaper size and wide aspect. In a terminal, opens a
+    /// browser: the results on the left with their size and weight, a preview
+    /// on the right, Enter to add one to the first source, s to add it and
+    /// show it. Otherwise lists them; `wally add` downloads one.
     Find {
         /// What to look for.
         #[arg(required = true)]
@@ -194,6 +196,9 @@ enum Command {
         /// The page of results, 35 images each.
         #[arg(long, default_value_t = 1)]
         page: usize,
+        /// List the results instead of opening the browser.
+        #[arg(long, conflicts_with_all = ["urls", "json"])]
+        list: bool,
         /// The image addresses instead of their titles.
         #[arg(long, conflicts_with = "json")]
         urls: bool,
@@ -203,6 +208,9 @@ enum Command {
         /// The search engine: bing.
         #[arg(long, short, default_value_t)]
         provider: Provider,
+        /// The folder the browser saves into, instead of the first source.
+        #[arg(long, value_name = "FOLDER")]
+        source: Option<String>,
     },
     /// Download an image of the web into a source.
     ///
@@ -363,10 +371,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Find {
             words,
             page,
+            list,
             urls,
             json,
             provider,
-        } => find(provider, &words, page, urls, json),
+            source,
+        } => find(
+            provider,
+            &words,
+            page,
+            Output::of(list, urls, json),
+            source.as_deref(),
+        ),
         Command::Add {
             url,
             source,
@@ -636,6 +652,13 @@ fn screen_or_first(which: Option<&str>) -> Result<u32> {
 
 /// `wally set`.
 fn set(image: &Path, which: Option<&str>) -> Result<ExitCode> {
+    println!("{}", put_on_screen(image, which)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Puts `image` on the screen `which` names, or on the first one, and says
+/// which screen shows what.
+fn put_on_screen(image: &Path, which: Option<&str>) -> Result<String> {
     let image = absolute(image)?;
     let screen = screen_or_first(which)?;
     if via_daemon() {
@@ -649,12 +672,14 @@ fn set(image: &Path, which: Option<&str>) -> Result<ExitCode> {
             .iter()
             .find(|s| s.id == screen)
             .map_or(String::new(), |s| s.name.clone());
-        println!("{name}  {}", label(&image, false));
-        return Ok(ExitCode::SUCCESS);
+        return Ok(format!("{name}  {}", label(&image, false)));
     }
     let change = engine::set(screen, &image)?;
-    println!("{}  {}", change.screen.name, label(&change.image, false));
-    Ok(ExitCode::SUCCESS)
+    Ok(format!(
+        "{}  {}",
+        change.screen.name,
+        label(&change.image, false)
+    ))
 }
 
 /// `wally pause`.
@@ -792,11 +817,22 @@ fn find(
     provider: Provider,
     words: &[String],
     page: usize,
-    urls: bool,
-    json: bool,
+    output: Output,
+    source: Option<&str>,
 ) -> Result<ExitCode> {
-    let hits = web::search(provider, words, page.max(1))?;
-    if json {
+    let page = page.max(1);
+    let hits = web::search(provider, words, page)?;
+    if hits.is_empty() {
+        eprintln!("wally: no image found");
+        return Ok(ExitCode::FAILURE);
+    }
+    if output == Output::Browser {
+        let folder = destination(source)?;
+        let show = |image: &Path| put_on_screen(image, None);
+        browse::run(provider, words, page, hits, folder, &show)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if output == Output::Json {
         let value: Vec<_> = hits
             .iter()
             .map(|h| {
@@ -814,31 +850,58 @@ fn find(
         let mut out = io::stdout().lock();
         let width = hits.iter().map(|h| h.site().len()).max().unwrap_or(0);
         for (n, hit) in hits.iter().enumerate() {
-            if urls {
+            if output == Output::Urls {
                 writeln!(out, "{}", hit.image)?;
             } else {
                 writeln!(out, "{:>2}  {:<width$}  {}", n + 1, hit.site(), hit.title)?;
             }
         }
     }
-    Ok(if hits.is_empty() {
-        ExitCode::FAILURE
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(ExitCode::SUCCESS)
 }
 
-/// `wally add`.
-fn add(url: &str, source: Option<&str>, show: bool, which: Option<&str>) -> Result<ExitCode> {
-    let folder = match source {
-        Some(folder) => absolute(&paths::expand(folder))?,
+/// How `wally find` gives its results.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Output {
+    /// The browser, in a terminal.
+    Browser,
+    /// One line per result.
+    List,
+    /// One image address per line.
+    Urls,
+    /// JSON.
+    Json,
+}
+
+impl Output {
+    /// The output the flags ask for; the browser when none does and the
+    /// output is a terminal.
+    fn of(list: bool, urls: bool, json: bool) -> Output {
+        match (list, urls, json) {
+            (_, _, true) => Output::Json,
+            (_, true, _) => Output::Urls,
+            (true, _, _) => Output::List,
+            _ if io::stdout().is_terminal() => Output::Browser,
+            _ => Output::List,
+        }
+    }
+}
+
+/// The folder images of the web are saved in: `source`, or the first source.
+fn destination(source: Option<&str>) -> Result<PathBuf> {
+    match source {
+        Some(folder) => absolute(&paths::expand(folder)),
         None => Config::load_or_init()?
             .source_paths()
             .into_iter()
             .next()
-            .context("no source to save the image in: `wally settings source add <folder>`")?,
-    };
-    let image = web::download(url, &folder)?;
+            .context("no source to save the image in: `wally settings source add <folder>`"),
+    }
+}
+
+/// `wally add`.
+fn add(url: &str, source: Option<&str>, show: bool, which: Option<&str>) -> Result<ExitCode> {
+    let image = web::download(url, &destination(source)?)?;
     println!("{}", paths::tilde(&image));
     if show {
         return set(&image, which);

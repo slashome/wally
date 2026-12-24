@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
@@ -16,6 +17,12 @@ use crate::library;
 
 /// How many results a page of results holds.
 pub const PAGE_SIZE: usize = 35;
+
+/// How much of an image `details` reads to find its size, in bytes.
+const HEADER_BYTES: u64 = 128 * 1024;
+
+/// The largest thumbnail `thumbnail` accepts, in bytes.
+const MAX_THUMBNAIL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The largest image `download` accepts, in bytes.
 const MAX_IMAGE_BYTES: u64 = 200 * 1024 * 1024;
@@ -85,6 +92,17 @@ impl Hit {
         let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
         host.strip_prefix("www.").unwrap_or(host)
     }
+}
+
+/// The size of an image found on the web.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Details {
+    /// Its width, in pixels.
+    pub width: u32,
+    /// Its height, in pixels.
+    pub height: u32,
+    /// Its weight, in bytes, when the server tells.
+    pub bytes: Option<u64>,
 }
 
 /// The HTTP client every request goes through.
@@ -159,6 +177,74 @@ fn parse_bing(html: &str) -> Result<Vec<Hit>> {
         });
     }
     Ok(hits)
+}
+
+/// The width, height and weight of the image at `url`, read from its first
+/// bytes only.
+pub fn details(url: &str) -> Result<Details> {
+    let mut response = agent()
+        .get(url)
+        .header("Range", format!("bytes=0-{}", HEADER_BYTES - 1))
+        .call()
+        .with_context(|| format!("cannot reach {url}"))?;
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let bytes = match header("content-range") {
+        Some(range) => total_of_range(&range),
+        None => header("content-length").and_then(|l| l.trim().parse().ok()),
+    };
+    let mut head = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(HEADER_BYTES)
+        .read_to_end(&mut head)
+        .with_context(|| format!("cannot read {url}"))?;
+    let size = imagesize::blob_size(&head).with_context(|| format!("{url} is not an image"))?;
+    Ok(Details {
+        width: u32::try_from(size.width)?,
+        height: u32::try_from(size.height)?,
+        bytes,
+    })
+}
+
+/// The whole length a `Content-Range` header gives, as in `bytes 0-99/4000`.
+fn total_of_range(range: &str) -> Option<u64> {
+    range.rsplit_once('/')?.1.trim().parse().ok()
+}
+
+/// The thumbnail of `hit`, sized for a preview, as encoded bytes: the
+/// thumbnail service of Bing scales its copies on demand.
+pub fn thumbnail(hit: &Hit) -> Result<Vec<u8>> {
+    let url = &hit.thumbnail;
+    let mut request = agent().get(url);
+    if url.contains(".mm.bing.net/th") {
+        request = request.query("w", "1200").query("h", "800").query("c", "7");
+    }
+    request
+        .call()
+        .with_context(|| format!("cannot reach {url}"))?
+        .body_mut()
+        .with_config()
+        .limit(MAX_THUMBNAIL_BYTES)
+        .read_to_vec()
+        .with_context(|| format!("cannot read {url}"))
+}
+
+/// `bytes` written for a person: `840 KB`, `4.2 MB`.
+pub fn human_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB * KB {
+        format!("{:.0} KB", (b / KB).max(1.0))
+    } else {
+        format!("{:.1} MB", b / KB / KB)
+    }
 }
 
 /// The extension of an image of MIME type `mime`, if macOS can show it.
@@ -334,6 +420,20 @@ mod tests {
         fs::write(dir.path().join("a.jpg"), b"").unwrap();
         fs::write(dir.path().join("a-2.jpg"), b"").unwrap();
         assert_eq!(free_path(dir.path(), "a.jpg"), dir.path().join("a-3.jpg"));
+    }
+
+    #[test]
+    fn the_weight_is_the_total_of_the_range() {
+        assert_eq!(total_of_range("bytes 0-131071/444342"), Some(444_342));
+        assert_eq!(total_of_range("bytes 0-99/*"), None);
+        assert_eq!(total_of_range("nonsense"), None);
+    }
+
+    #[test]
+    fn a_weight_is_written_in_kilobytes_or_megabytes() {
+        assert_eq!(human_size(12), "1 KB");
+        assert_eq!(human_size(444_342), "434 KB");
+        assert_eq!(human_size(7_678_902), "7.3 MB");
     }
 
     #[test]
