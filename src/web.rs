@@ -1,0 +1,345 @@
+//! Images found on the web: asking a search engine for large, wide images, and
+//! downloading one into a folder.
+
+use std::fmt;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use ureq::Agent;
+
+use crate::library;
+
+/// How many results a page of results holds.
+pub const PAGE_SIZE: usize = 35;
+
+/// The largest image `download` accepts, in bytes.
+const MAX_IMAGE_BYTES: u64 = 200 * 1024 * 1024;
+
+/// The browser wally introduces itself as: the engines answer a bare client
+/// with a page meant for robots.
+const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// A search engine `wally find` can ask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Provider {
+    /// Bing Images, read from its page of results: no account needed.
+    #[default]
+    Bing,
+}
+
+impl Provider {
+    /// Every provider, in the order the help lists them.
+    pub const ALL: [Provider; 1] = [Provider::Bing];
+
+    /// The provider as written on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Bing => "bing",
+        }
+    }
+}
+
+impl FromStr for Provider {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        Provider::ALL
+            .into_iter()
+            .find(|p| p.name() == s)
+            .with_context(|| {
+                let names: Vec<_> = Provider::ALL.iter().map(|p| p.name()).collect();
+                format!("unknown provider `{s}`: one of {}", names.join(", "))
+            })
+    }
+}
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// An image a search found.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Hit {
+    /// The title of the image, as the engine gives it.
+    pub title: String,
+    /// The image itself, full size.
+    pub image: String,
+    /// The page the image comes from.
+    pub page: String,
+    /// A small copy of the image, hosted by the engine.
+    pub thumbnail: String,
+}
+
+impl Hit {
+    /// The host of the page the image comes from, `www.` left out.
+    pub fn site(&self) -> &str {
+        let rest = self.page.split_once("://").map_or(&*self.page, |(_, r)| r);
+        let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+        host.strip_prefix("www.").unwrap_or(host)
+    }
+}
+
+/// The HTTP client every request goes through.
+fn agent() -> Agent {
+    Agent::config_builder()
+        .timeout_global(Some(Duration::from_secs(30)))
+        .user_agent(USER_AGENT)
+        .build()
+        .into()
+}
+
+/// The images `provider` finds for `words`, large and wide, on the page of
+/// results `page` (the first is 1).
+pub fn search(provider: Provider, words: &[String], page: usize) -> Result<Vec<Hit>> {
+    match provider {
+        Provider::Bing => bing(words, page),
+    }
+}
+
+/// Asks Bing Images, filtered on wallpaper size and wide aspect.
+fn bing(words: &[String], page: usize) -> Result<Vec<Hit>> {
+    let first = page.saturating_sub(1) * PAGE_SIZE;
+    let html = agent()
+        .get("https://www.bing.com/images/async")
+        .query("q", words.join(" "))
+        .query("first", first.to_string())
+        .query("count", PAGE_SIZE.to_string())
+        .query("qft", "+filterui:imagesize-wallpaper+filterui:aspect-wide")
+        .query("mmasync", "1")
+        .call()
+        .context("Bing did not answer")?
+        .body_mut()
+        .read_to_string()
+        .context("cannot read the answer of Bing")?;
+    let hits = parse_bing(&html)?;
+    if hits.is_empty() && html.to_ascii_lowercase().contains("captcha") {
+        bail!("Bing refused the search and asks to prove it is not a robot; try again later");
+    }
+    Ok(hits)
+}
+
+/// The metadata Bing attaches to each result, in its `m` attribute.
+#[derive(Deserialize)]
+struct BingMeta {
+    #[serde(default)]
+    t: String,
+    murl: String,
+    #[serde(default)]
+    purl: String,
+    #[serde(default)]
+    turl: String,
+}
+
+/// The results of a page of Bing Images.
+fn parse_bing(html: &str) -> Result<Vec<Hit>> {
+    let anchor = Regex::new(r#"<a\b[^>]*\bclass="iusc"[^>]*>"#)?;
+    let meta = Regex::new(r#"\bm="([^"]*)""#)?;
+    let mut hits = Vec::new();
+    for tag in anchor.find_iter(html) {
+        let Some(attribute) = meta.captures(tag.as_str()) else {
+            continue;
+        };
+        let json = html_escape::decode_html_entities(&attribute[1]);
+        let Ok(m) = serde_json::from_str::<BingMeta>(&json) else {
+            continue;
+        };
+        hits.push(Hit {
+            title: html_escape::decode_html_entities(m.t.trim()).into_owned(),
+            image: m.murl,
+            page: m.purl,
+            thumbnail: m.turl,
+        });
+    }
+    Ok(hits)
+}
+
+/// The extension of an image of MIME type `mime`, if macOS can show it.
+fn extension_of(mime: &str) -> Option<&'static str> {
+    let essence = mime.split(';').next().unwrap_or(mime).trim();
+    Some(match essence.to_ascii_lowercase().as_str() {
+        "image/jpeg" | "image/jpg" | "image/pjpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        "image/heic" => "heic",
+        "image/heif" => "heif",
+        "image/gif" => "gif",
+        "image/tiff" => "tiff",
+        "image/bmp" => "bmp",
+        _ => return None,
+    })
+}
+
+/// The file name to save the image of `url` as: the last segment of its path,
+/// cleaned, with the extension `mime` calls for when it has none an image
+/// takes.
+fn file_name(url: &str, mime: &str) -> String {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let last = path.rsplit('/').next().unwrap_or("");
+    let decoded = percent_decode(last);
+    let cleaned: String = decoded
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches(['-', '.']);
+    let stem = if cleaned.is_empty() { "image" } else { cleaned };
+    if library::is_image(Path::new(stem)) {
+        return stem.to_string();
+    }
+    format!("{stem}.{}", extension_of(mime).unwrap_or("jpg"))
+}
+
+/// `text` with its `%XX` escapes decoded, kept as is where they are not UTF-8.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%')
+            .then(|| text.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                out.push(byte);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
+}
+
+/// `folder/name`, or `folder/<stem>-2.<ext>` and so on when it is taken.
+fn free_path(folder: &Path, name: &str) -> PathBuf {
+    let candidate = folder.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let (stem, extension) = name.rsplit_once('.').unwrap_or((name, ""));
+    (2..)
+        .map(|n| folder.join(format!("{stem}-{n}.{extension}")))
+        .find(|p| !p.exists())
+        .expect("an unbounded range always yields a free name")
+}
+
+/// Downloads the image at `url` into `folder`, created if missing, and
+/// returns where it landed. Refuses what is not an image.
+pub fn download(url: &str, folder: &Path) -> Result<PathBuf> {
+    let mut response = agent()
+        .get(url)
+        .call()
+        .with_context(|| format!("cannot download {url}"))?;
+    let mime = response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    if !mime.is_empty() && extension_of(&mime).is_none() {
+        bail!("{url} is not an image macOS can show ({mime})");
+    }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(MAX_IMAGE_BYTES)
+        .read_to_vec()
+        .with_context(|| format!("cannot download {url}"))?;
+    fs::create_dir_all(folder).with_context(|| format!("cannot create {}", folder.display()))?;
+    let path = free_path(folder, &file_name(url, &mime));
+    let draft = path.with_extension("part");
+    fs::write(&draft, &bytes).with_context(|| format!("cannot write {}", draft.display()))?;
+    fs::rename(&draft, &path)?;
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BING_PAGE: &str = r#"<div class="imgpt"><a class="iusc" style="height:110px" m="{&quot;cid&quot;:&quot;4dIgJ96f&quot;,&quot;purl&quot;:&quot;https://www.example.com/forest.htm&quot;,&quot;murl&quot;:&quot;https://img.example.com/forest.jpg?w=2000&quot;,&quot;turl&quot;:&quot;https://ts2.mm.bing.net/th?id=OIP.4d&amp;pid=15.1&quot;,&quot;t&quot;:&quot;For&#234;t &amp;amp; brume&quot;}" href="/images/search?view=detailV2"></a></div>
+<a class="iusc" m="not json" href="/x"></a>
+<a class="other" m="{&quot;murl&quot;:&quot;https://elsewhere/a.png&quot;}"></a>
+<a href="/y" class="iusc" m="{&quot;murl&quot;:&quot;https://img.example.com/sea.png&quot;}"></a>"#;
+
+    #[test]
+    fn the_results_of_bing_are_read_from_their_metadata() {
+        let hits = parse_bing(BING_PAGE).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].title, "Forêt & brume");
+        assert_eq!(hits[0].image, "https://img.example.com/forest.jpg?w=2000");
+        assert_eq!(hits[0].page, "https://www.example.com/forest.htm");
+        assert_eq!(
+            hits[0].thumbnail,
+            "https://ts2.mm.bing.net/th?id=OIP.4d&pid=15.1"
+        );
+        assert_eq!(hits[0].site(), "example.com");
+        assert_eq!(hits[1].image, "https://img.example.com/sea.png");
+        assert_eq!(hits[1].site(), "");
+    }
+
+    #[test]
+    fn a_page_without_results_gives_none() {
+        assert!(
+            parse_bing("<html><body>nothing</body></html>")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_provider_is_named_on_the_command_line() {
+        assert_eq!("bing".parse::<Provider>().unwrap(), Provider::Bing);
+        assert!("duckduckgo".parse::<Provider>().is_err());
+    }
+
+    #[test]
+    fn the_file_name_comes_from_the_url_and_the_type() {
+        assert_eq!(
+            file_name("https://x/a/For%C3%AAt%20brume.JPG?w=2000", ""),
+            "Forêt-brume.JPG"
+        );
+        assert_eq!(
+            file_name("https://x/photo-123?id=4", "image/webp"),
+            "photo-123.webp"
+        );
+        assert_eq!(file_name("https://x/", "image/png; q=1"), "image.png");
+        assert_eq!(
+            file_name("https://x/page.php", "image/jpeg"),
+            "page.php.jpg"
+        );
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(free_path(dir.path(), "a.jpg"), dir.path().join("a.jpg"));
+        fs::write(dir.path().join("a.jpg"), b"").unwrap();
+        fs::write(dir.path().join("a-2.jpg"), b"").unwrap();
+        assert_eq!(free_path(dir.path(), "a.jpg"), dir.path().join("a-3.jpg"));
+    }
+
+    #[test]
+    fn only_the_types_macos_shows_are_images() {
+        assert_eq!(extension_of("image/jpeg"), Some("jpg"));
+        assert_eq!(extension_of("IMAGE/PNG; charset=binary"), Some("png"));
+        assert_eq!(extension_of("text/html"), None);
+    }
+}

@@ -16,3 +16,4 @@ pub mod paths;
 pub mod protocol;
 pub mod rotation;
 pub mod server;
+pub mod web;
