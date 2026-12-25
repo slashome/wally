@@ -430,6 +430,7 @@ pub fn questionnaire<R: BufRead, W: Write>(
         interval,
         order,
         screens,
+        prefix: base.prefix.clone(),
     };
     config.check()?;
     Ok(Answers {

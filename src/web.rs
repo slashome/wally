@@ -3,6 +3,7 @@
 
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
@@ -16,6 +17,12 @@ use crate::library;
 
 /// How many results a page of results holds.
 pub const PAGE_SIZE: usize = 35;
+
+/// How much of an image `details` reads to find its size, in bytes.
+const HEADER_BYTES: u64 = 128 * 1024;
+
+/// The largest thumbnail `thumbnail` accepts, in bytes.
+const MAX_THUMBNAIL_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The largest image `download` accepts, in bytes.
 const MAX_IMAGE_BYTES: u64 = 200 * 1024 * 1024;
@@ -65,6 +72,44 @@ impl fmt::Display for Provider {
     }
 }
 
+/// The smallest size a result may have, in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinSize {
+    /// The smallest width.
+    pub width: u32,
+    /// The smallest height.
+    pub height: u32,
+}
+
+impl Default for MinSize {
+    fn default() -> Self {
+        MinSize {
+            width: 1920,
+            height: 1080,
+        }
+    }
+}
+
+impl FromStr for MinSize {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self> {
+        let parsed = s
+            .split_once(['x', 'X', '×'])
+            .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)));
+        match parsed {
+            Some((width, height)) if width > 0 && height > 0 => Ok(MinSize { width, height }),
+            _ => bail!("`{s}` is not a size: width x height, such as 2560x1440"),
+        }
+    }
+}
+
+impl fmt::Display for MinSize {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
 /// An image a search found.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Hit {
@@ -87,6 +132,17 @@ impl Hit {
     }
 }
 
+/// The size of an image found on the web.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Details {
+    /// Its width, in pixels.
+    pub width: u32,
+    /// Its height, in pixels.
+    pub height: u32,
+    /// Its weight, in bytes, when the server tells.
+    pub bytes: Option<u64>,
+}
+
 /// The HTTP client every request goes through.
 fn agent() -> Agent {
     Agent::config_builder()
@@ -96,23 +152,29 @@ fn agent() -> Agent {
         .into()
 }
 
-/// The images `provider` finds for `words`, large and wide, on the page of
-/// results `page` (the first is 1).
-pub fn search(provider: Provider, words: &[String], page: usize) -> Result<Vec<Hit>> {
+/// The images `provider` finds for `words`, wide and at least `min` in size,
+/// on the page of results `page` (the first is 1).
+pub fn search(provider: Provider, words: &[String], min: MinSize, page: usize) -> Result<Vec<Hit>> {
     match provider {
-        Provider::Bing => bing(words, page),
+        Provider::Bing => bing(words, min, page),
     }
 }
 
-/// Asks Bing Images, filtered on wallpaper size and wide aspect.
-fn bing(words: &[String], page: usize) -> Result<Vec<Hit>> {
+/// Asks Bing Images, filtered on a minimum size and a wide aspect.
+fn bing(words: &[String], min: MinSize, page: usize) -> Result<Vec<Hit>> {
     let first = page.saturating_sub(1) * PAGE_SIZE;
     let html = agent()
         .get("https://www.bing.com/images/async")
         .query("q", words.join(" "))
         .query("first", first.to_string())
         .query("count", PAGE_SIZE.to_string())
-        .query("qft", "+filterui:imagesize-wallpaper+filterui:aspect-wide")
+        .query(
+            "qft",
+            format!(
+                "+filterui:imagesize-custom_{}_{}+filterui:aspect-wide",
+                min.width, min.height
+            ),
+        )
         .query("mmasync", "1")
         .call()
         .context("Bing did not answer")?
@@ -153,12 +215,101 @@ fn parse_bing(html: &str) -> Result<Vec<Hit>> {
         };
         hits.push(Hit {
             title: html_escape::decode_html_entities(m.t.trim()).into_owned(),
-            image: m.murl,
-            page: m.purl,
-            thumbnail: m.turl,
+            image: encode_url(&m.murl),
+            page: encode_url(&m.purl),
+            thumbnail: encode_url(&m.turl),
         });
     }
     Ok(hits)
+}
+
+/// The width, height and weight of the image at `url`, read from its first
+/// bytes only.
+pub fn details(url: &str) -> Result<Details> {
+    let mut response = agent()
+        .get(url)
+        .header("Range", format!("bytes=0-{}", HEADER_BYTES - 1))
+        .call()
+        .with_context(|| format!("cannot reach {url}"))?;
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let bytes = match header("content-range") {
+        Some(range) => total_of_range(&range),
+        None => header("content-length").and_then(|l| l.trim().parse().ok()),
+    };
+    let mut head = Vec::new();
+    response
+        .body_mut()
+        .as_reader()
+        .take(HEADER_BYTES)
+        .read_to_end(&mut head)
+        .with_context(|| format!("cannot read {url}"))?;
+    let size = imagesize::blob_size(&head).with_context(|| format!("{url} is not an image"))?;
+    Ok(Details {
+        width: u32::try_from(size.width)?,
+        height: u32::try_from(size.height)?,
+        bytes,
+    })
+}
+
+/// The whole length a `Content-Range` header gives, as in `bytes 0-99/4000`.
+fn total_of_range(range: &str) -> Option<u64> {
+    range.rsplit_once('/')?.1.trim().parse().ok()
+}
+
+/// The thumbnail of `hit`, sized for a preview, as encoded bytes: the
+/// thumbnail service of Bing scales its copies on demand.
+pub fn thumbnail(hit: &Hit) -> Result<Vec<u8>> {
+    let url = preview_url(&hit.thumbnail);
+    agent()
+        .get(&url)
+        .call()
+        .with_context(|| format!("cannot reach {url}"))?
+        .body_mut()
+        .with_config()
+        .limit(MAX_THUMBNAIL_BYTES)
+        .read_to_vec()
+        .with_context(|| format!("cannot read {url}"))
+}
+
+/// The address of a copy of `thumbnail` scaled to 1200x800, when it is one
+/// of Bing's.
+fn preview_url(thumbnail: &str) -> String {
+    if !thumbnail.contains(".mm.bing.net/th") {
+        return thumbnail.to_string();
+    }
+    let separator = if thumbnail.contains('?') { '&' } else { '?' };
+    format!("{thumbnail}{separator}w=1200&h=800&c=7")
+}
+
+/// `bytes` written for a person: `840 KB`, `4.2 MB`.
+pub fn human_size(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if b < KB * KB {
+        format!("{:.0} KB", (b / KB).max(1.0))
+    } else {
+        format!("{:.1} MB", b / KB / KB)
+    }
+}
+
+/// `url` with the characters an address may not hold raw, such as spaces and
+/// accents, percent-encoded; the escapes already there are kept.
+fn encode_url(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for byte in url.bytes() {
+        if byte.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// The extension of an image of MIME type `mime`, if macOS can show it.
@@ -178,14 +329,19 @@ fn extension_of(mime: &str) -> Option<&'static str> {
     })
 }
 
-/// The file name to save the image of `url` as: the last segment of its path,
-/// cleaned, with the extension `mime` calls for when it has none an image
-/// takes.
-fn file_name(url: &str, mime: &str) -> String {
-    let path = url.split(['?', '#']).next().unwrap_or(url);
-    let last = path.rsplit('/').next().unwrap_or("");
-    let decoded = percent_decode(last);
-    let cleaned: String = decoded
+/// How an image added from the web is named.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming<'a> {
+    /// The name its address gives it, after this prefix (possibly empty).
+    Prefix(&'a str),
+    /// This name, chosen by hand: no prefix, the extension added if missing.
+    Named(&'a str),
+}
+
+/// `text` with every character a file name had better not hold replaced by
+/// `-`, and no `-` or `.` at either end.
+fn clean(text: &str) -> String {
+    let cleaned: String = text
         .chars()
         .map(|c| {
             if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
@@ -195,12 +351,51 @@ fn file_name(url: &str, mime: &str) -> String {
             }
         })
         .collect();
-    let cleaned = cleaned.trim_matches(['-', '.']);
-    let stem = if cleaned.is_empty() { "image" } else { cleaned };
-    if library::is_image(Path::new(stem)) {
-        return stem.to_string();
+    cleaned.trim_matches(['-', '.']).to_string()
+}
+
+/// The name the address `url` gives its image, without extension, and the
+/// extension: the one of the address when it is an image's, else the one
+/// `mime` calls for.
+fn address_name(url: &str, mime: &str) -> (String, String) {
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let last = path.rsplit('/').next().unwrap_or("");
+    let cleaned = clean(&percent_decode(last));
+    let name = if cleaned.is_empty() {
+        "image".to_string()
+    } else {
+        cleaned
+    };
+    if library::is_image(Path::new(&name))
+        && let Some((stem, extension)) = name.rsplit_once('.')
+    {
+        return (stem.to_string(), extension.to_string());
     }
-    format!("{stem}.{}", extension_of(mime).unwrap_or("jpg"))
+    (name, extension_of(mime).unwrap_or("jpg").to_string())
+}
+
+/// The name, without extension, wally gives the image of `url` when none is
+/// chosen and no prefix is set.
+pub fn suggested_name(url: &str) -> String {
+    address_name(url, "").0
+}
+
+/// The file name to save the image of `url`, of MIME type `mime`, as.
+fn file_name(url: &str, mime: &str, naming: Naming) -> String {
+    let (stem, extension) = address_name(url, mime);
+    match naming {
+        Naming::Prefix(prefix) => format!("{}{stem}.{extension}", clean(prefix)),
+        Naming::Named(name) => {
+            let name = clean(name);
+            if name.is_empty() {
+                format!("{stem}.{extension}")
+            } else if library::is_image(Path::new(&name)) {
+                name
+            } else {
+                format!("{name}.{extension}")
+            }
+        }
+    }
 }
 
 /// `text` with its `%XX` escapes decoded, kept as is where they are not UTF-8.
@@ -240,9 +435,15 @@ fn free_path(folder: &Path, name: &str) -> PathBuf {
         .expect("an unbounded range always yields a free name")
 }
 
-/// Downloads the image at `url` into `folder`, created if missing, and
-/// returns where it landed. Refuses what is not an image.
-pub fn download(url: &str, folder: &Path) -> Result<PathBuf> {
+/// The image at `url`, full size, as encoded bytes. Refuses what is not an
+/// image.
+pub fn original(url: &str) -> Result<Vec<u8>> {
+    fetch_image(url).map(|(bytes, _)| bytes)
+}
+
+/// The image at `url` as encoded bytes, and its MIME type when the server
+/// gives one. Refuses what is not an image macOS can show.
+fn fetch_image(url: &str) -> Result<(Vec<u8>, String)> {
     let mut response = agent()
         .get(url)
         .call()
@@ -262,8 +463,15 @@ pub fn download(url: &str, folder: &Path) -> Result<PathBuf> {
         .limit(MAX_IMAGE_BYTES)
         .read_to_vec()
         .with_context(|| format!("cannot download {url}"))?;
+    Ok((bytes, mime))
+}
+
+/// Downloads the image at `url` into `folder`, created if missing, named as
+/// `naming` says, and returns where it landed. Refuses what is not an image.
+pub fn download(url: &str, folder: &Path, naming: Naming) -> Result<PathBuf> {
+    let (bytes, mime) = fetch_image(url)?;
     fs::create_dir_all(folder).with_context(|| format!("cannot create {}", folder.display()))?;
-    let path = free_path(folder, &file_name(url, &mime));
+    let path = free_path(folder, &file_name(url, &mime, naming));
     let draft = path.with_extension("part");
     fs::write(&draft, &bytes).with_context(|| format!("cannot write {}", draft.display()))?;
     fs::rename(&draft, &path)?;
@@ -313,18 +521,50 @@ mod tests {
     #[test]
     fn the_file_name_comes_from_the_url_and_the_type() {
         assert_eq!(
-            file_name("https://x/a/For%C3%AAt%20brume.JPG?w=2000", ""),
+            file_name(
+                "https://x/a/For%C3%AAt%20brume.JPG?w=2000",
+                "",
+                Naming::Prefix("")
+            ),
             "Forêt-brume.JPG"
         );
         assert_eq!(
-            file_name("https://x/photo-123?id=4", "image/webp"),
+            file_name("https://x/photo-123?id=4", "image/webp", Naming::Prefix("")),
             "photo-123.webp"
         );
-        assert_eq!(file_name("https://x/", "image/png; q=1"), "image.png");
         assert_eq!(
-            file_name("https://x/page.php", "image/jpeg"),
+            file_name("https://x/", "image/png; q=1", Naming::Prefix("")),
+            "image.png"
+        );
+        assert_eq!(
+            file_name("https://x/page.php", "image/jpeg", Naming::Prefix("")),
             "page.php.jpg"
         );
+    }
+
+    #[test]
+    fn a_prefix_goes_before_the_name_of_the_address_only() {
+        let url = "https://x/Site%204.jpg";
+        assert_eq!(file_name(url, "", Naming::Prefix("zzz_")), "zzz_Site-4.jpg");
+        assert_eq!(
+            file_name(
+                url,
+                "",
+                Naming::Named("people_activism_christian-des-pallieres_04")
+            ),
+            "people_activism_christian-des-pallieres_04.jpg"
+        );
+        assert_eq!(file_name(url, "", Naming::Named("sea.png")), "sea.png");
+        assert_eq!(file_name(url, "", Naming::Named(" / ")), "Site-4.jpg");
+        assert_eq!(
+            file_name(
+                "https://x/photo?id=4",
+                "image/webp",
+                Naming::Named("photo à trier")
+            ),
+            "photo-à-trier.webp"
+        );
+        assert_eq!(suggested_name(url), "Site-4");
     }
 
     #[test]
@@ -334,6 +574,66 @@ mod tests {
         fs::write(dir.path().join("a.jpg"), b"").unwrap();
         fs::write(dir.path().join("a-2.jpg"), b"").unwrap();
         assert_eq!(free_path(dir.path(), "a.jpg"), dir.path().join("a-3.jpg"));
+    }
+
+    #[test]
+    fn an_address_is_encoded_where_it_has_to_be() {
+        assert_eq!(
+            encode_url("https://x/2025-09/Site 4.jpg"),
+            "https://x/2025-09/Site%204.jpg"
+        );
+        assert_eq!(
+            encode_url("https://x/Clémence.jpg"),
+            "https://x/Cl%C3%A9mence.jpg"
+        );
+        assert_eq!(
+            encode_url("https://x/a%20b.jpg?w=1&h=2#top"),
+            "https://x/a%20b.jpg?w=1&h=2#top"
+        );
+        assert_eq!(
+            file_name(&encode_url("https://x/Site 4.jpg"), "", Naming::Prefix("")),
+            "Site-4.jpg"
+        );
+    }
+
+    #[test]
+    fn a_minimum_size_is_a_width_by_a_height() {
+        let size = "2560x1440".parse::<MinSize>().unwrap();
+        assert_eq!((size.width, size.height), (2560, 1440));
+        assert_eq!(
+            "3840 × 2160".parse::<MinSize>().unwrap().to_string(),
+            "3840x2160"
+        );
+        assert!("2560".parse::<MinSize>().is_err());
+        assert!("0x1080".parse::<MinSize>().is_err());
+        assert_eq!(MinSize::default().to_string(), "1920x1080");
+    }
+
+    #[test]
+    fn a_bing_thumbnail_is_asked_for_at_preview_size() {
+        assert_eq!(
+            preview_url("https://ts1.mm.bing.net/th?id=OIP.Yn&pid=15.1"),
+            "https://ts1.mm.bing.net/th?id=OIP.Yn&pid=15.1&w=1200&h=800&c=7"
+        );
+        assert_eq!(
+            preview_url("https://tse2.mm.bing.net/th/id/OIP.Yn"),
+            "https://tse2.mm.bing.net/th/id/OIP.Yn?w=1200&h=800&c=7"
+        );
+        assert_eq!(preview_url("https://x/a.jpg"), "https://x/a.jpg");
+    }
+
+    #[test]
+    fn the_weight_is_the_total_of_the_range() {
+        assert_eq!(total_of_range("bytes 0-131071/444342"), Some(444_342));
+        assert_eq!(total_of_range("bytes 0-99/*"), None);
+        assert_eq!(total_of_range("nonsense"), None);
+    }
+
+    #[test]
+    fn a_weight_is_written_in_kilobytes_or_megabytes() {
+        assert_eq!(human_size(12), "1 KB");
+        assert_eq!(human_size(444_342), "434 KB");
+        assert_eq!(human_size(7_678_902), "7.3 MB");
     }
 
     #[test]
