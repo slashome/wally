@@ -3,6 +3,7 @@ import WallyCore
 
 enum WindowSection: String, CaseIterable, Identifiable, Hashable {
     case library
+    case web
     case history
     case settings
     case about
@@ -12,6 +13,7 @@ enum WindowSection: String, CaseIterable, Identifiable, Hashable {
     var title: String {
         switch self {
         case .library: LocalizedKey.library.text
+        case .web: LocalizedKey.web.text
         case .history: LocalizedKey.history.text
         case .settings: LocalizedKey.settings.text
         case .about: LocalizedKey.about.text
@@ -21,6 +23,7 @@ enum WindowSection: String, CaseIterable, Identifiable, Hashable {
     var systemImage: String {
         switch self {
         case .library: "photo.on.rectangle.angled"
+        case .web: "globe"
         case .history: "clock.arrow.circlepath"
         case .settings: "gearshape"
         case .about: "info.circle"
@@ -63,6 +66,7 @@ struct MainWindow: View {
         } else {
             switch section {
             case .library: LibraryView()
+            case .web: WebSearchView()
             case .history: HistoryView()
             case .settings: SettingsView()
             case .about: AboutView()

@@ -101,4 +101,12 @@ public extension DaemonCommanding {
     func config(after command: DaemonCommand) async throws -> Config {
         try await send(command, expecting: Config.self)
     }
+
+    func find(_ query: String, min: MinimumSize?, page: Int) async throws -> [WebImage] {
+        try await send(.find(query: query, min: min?.rawValue, page: page), expecting: [WebImage].self)
+    }
+
+    func add(url: String, name: String?) async throws -> AddedImage {
+        try await send(.add(url: url, name: name), expecting: AddedImage.self)
+    }
 }

@@ -42,6 +42,7 @@ From source: `cargo install --git https://github.com/slashome/wally`, then `wall
 - **Next**, for every screen or one, and **Pause** to keep the current images;
 - **favorites** to see an image more often, **bans** to never see it again;
 - the **library** of every image the sources hold, and the **history** of what each screen showed;
+- a **web search**: wide images of the web with a large preview, added to a source in a click, renamed or shown right away;
 - the **settings**: sources, interval, order, one image per screen or the same everywhere, and opening Wally at login.
 
 <p align="center"><img src="assets/menu-bar.png" alt="The Wally menu: the image on screen, the next change, Pause and Next" width="380"></p>

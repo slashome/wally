@@ -21,6 +21,8 @@ public enum DaemonCommand: Equatable, Sendable {
     case sourceAdd(folder: String)
     case sourceRemove(folder: String)
     case subscribe
+    case find(query: String, min: String?, page: Int)
+    case add(url: String, name: String?)
 
     public var name: String {
         switch self {
@@ -39,6 +41,8 @@ public enum DaemonCommand: Equatable, Sendable {
         case .sourceAdd: "source_add"
         case .sourceRemove: "source_remove"
         case .subscribe: "subscribe"
+        case .find: "find"
+        case .add: "add"
         }
     }
 
@@ -66,6 +70,14 @@ public enum DaemonCommand: Equatable, Sendable {
             return ["key": key.rawValue, "value": value]
         case .sourceAdd(let folder), .sourceRemove(let folder):
             return ["folder": folder]
+        case .find(let query, let min, let page):
+            var arguments: [String: Any] = ["query": query, "page": page]
+            if let min { arguments["min"] = min }
+            return arguments
+        case .add(let url, let name):
+            var arguments: [String: Any] = ["url": url]
+            if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { arguments["name"] = name }
+            return arguments
         }
     }
 }

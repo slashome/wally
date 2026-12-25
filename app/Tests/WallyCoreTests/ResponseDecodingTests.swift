@@ -72,6 +72,23 @@ struct ResponseDecodingTests {
         ))
     }
 
+    @Test func configCarriesThePrefixWhenSet() throws {
+        let line = data(#"{"id": 5, "ok": true, "result": {"sources": [], "recursive": false, "interval": "30m", "order": "random", "screens": "distinct", "prefix": "zzz_"}}"#)
+        #expect(try ResponseDecoder.result(Config.self, from: line).prefix == "zzz_")
+    }
+
+    @Test func findIsAListOfWebImages() throws {
+        let line = data(#"{"id": 6, "ok": true, "result": [{"title": "Forêt", "image": "https://x/brume.jpg", "page": "https://www.x/a", "site": "x", "thumbnail": "https://t/th?id=1", "preview": "https://t/th?id=1&w=1200&h=800&c=7", "name": "brume"}]}"#)
+        #expect(try ResponseDecoder.result([WebImage].self, from: line) == [
+            WebImage(title: "Forêt", image: "https://x/brume.jpg", page: "https://www.x/a", site: "x", thumbnail: "https://t/th?id=1", preview: "https://t/th?id=1&w=1200&h=800&c=7", name: "brume"),
+        ])
+    }
+
+    @Test func addGivesWhereTheImageLanded() throws {
+        let line = data(#"{"id": 7, "ok": true, "result": {"path": "/w/zzz_brume.jpg", "name": "zzz_brume.jpg"}}"#)
+        #expect(try ResponseDecoder.result(AddedImage.self, from: line) == AddedImage(path: "/w/zzz_brume.jpg", name: "zzz_brume.jpg"))
+    }
+
     @Test func aRefusalThrowsTheDaemonMessage() throws {
         let line = data(#"{"id": 1, "ok": false, "error": "no screen with id 9"}"#)
         #expect(throws: DaemonError.rejected("no screen with id 9")) {

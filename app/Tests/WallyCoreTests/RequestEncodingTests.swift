@@ -32,6 +32,12 @@ struct RequestEncodingTests {
         (.sourceAdd(folder: "~/Pictures/Space"), #"{"cmd":"source_add","folder":"~/Pictures/Space","id":1}"#),
         (.sourceRemove(folder: "/Volumes/Art"), #"{"cmd":"source_remove","folder":"/Volumes/Art","id":1}"#),
         (.subscribe, #"{"cmd":"subscribe","id":1}"#),
+        (.find(query: "christian des pallières", min: nil, page: 1), #"{"cmd":"find","id":1,"page":1,"query":"christian des pallières"}"#),
+        (.find(query: "sea", min: "2560x1440", page: 2), #"{"cmd":"find","id":1,"min":"2560x1440","page":2,"query":"sea"}"#),
+        (.add(url: "https://x/a.jpg", name: nil), #"{"cmd":"add","id":1,"url":"https://x/a.jpg"}"#),
+        (.add(url: "https://x/a.jpg", name: " "), #"{"cmd":"add","id":1,"url":"https://x/a.jpg"}"#),
+        (.add(url: "https://x/a.jpg", name: "sea_01"), #"{"cmd":"add","id":1,"name":"sea_01","url":"https://x/a.jpg"}"#),
+        (.configSet(key: .prefix, value: "zzz_"), #"{"cmd":"config_set","id":1,"key":"prefix","value":"zzz_"}"#),
     ])
     func everyCommandIsOneJSONLine(command: DaemonCommand, expected: String) throws {
         #expect(try encoded(command) == expected)

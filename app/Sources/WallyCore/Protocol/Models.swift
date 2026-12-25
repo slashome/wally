@@ -187,13 +187,15 @@ public struct Config: Decodable, Equatable, Sendable {
     public var interval: String
     public var order: String
     public var screens: String
+    public var prefix: String
 
-    public init(sources: [String], recursive: Bool, interval: String, order: String, screens: String) {
+    public init(sources: [String], recursive: Bool, interval: String, order: String, screens: String, prefix: String = "") {
         self.sources = sources
         self.recursive = recursive
         self.interval = interval
         self.order = order
         self.screens = screens
+        self.prefix = prefix
     }
 
     public init(from decoder: Decoder) throws {
@@ -203,10 +205,11 @@ public struct Config: Decodable, Equatable, Sendable {
         interval = try container.decodeIfPresent(String.self, forKey: .interval) ?? ""
         order = try container.decodeIfPresent(String.self, forKey: .order) ?? RotationOrder.random.rawValue
         screens = try container.decodeIfPresent(String.self, forKey: .screens) ?? ScreensMode.distinct.rawValue
+        prefix = try container.decodeIfPresent(String.self, forKey: .prefix) ?? ""
     }
 
     enum CodingKeys: String, CodingKey {
-        case sources, recursive, interval, order, screens
+        case sources, recursive, interval, order, screens, prefix
     }
 }
 
@@ -229,4 +232,47 @@ public enum ConfigKey: String, CaseIterable, Sendable {
     case order
     case screens
     case recursive
+    case prefix
+}
+
+public struct WebImage: Decodable, Equatable, Hashable, Identifiable, Sendable {
+    public var title: String
+    public var image: String
+    public var page: String
+    public var site: String
+    public var thumbnail: String
+    public var preview: String
+    public var name: String
+
+    public init(title: String, image: String, page: String, site: String, thumbnail: String, preview: String, name: String) {
+        self.title = title
+        self.image = image
+        self.page = page
+        self.site = site
+        self.thumbnail = thumbnail
+        self.preview = preview
+        self.name = name
+    }
+
+    public var id: String { image }
+}
+
+public struct AddedImage: Decodable, Equatable, Sendable {
+    public var path: String
+    public var name: String
+
+    public init(path: String, name: String) {
+        self.path = path
+        self.name = name
+    }
+}
+
+public enum MinimumSize: String, CaseIterable, Identifiable, Sendable {
+    case fullHD = "1920x1080"
+    case quadHD = "2560x1440"
+    case ultraHD = "3840x2160"
+
+    public var id: String { rawValue }
+
+    public var label: String { rawValue.replacingOccurrences(of: "x", with: "×") }
 }

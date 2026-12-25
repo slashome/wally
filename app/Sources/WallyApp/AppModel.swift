@@ -190,6 +190,28 @@ final class AppModel {
         }
     }
 
+    func findOnWeb(_ query: String, minimum: MinimumSize, page: Int) async throws -> [WebImage] {
+        try await withOwnConnection { try await $0.find(query, min: minimum, page: page) }
+    }
+
+    func addFromWeb(url: String, name: String?) async throws -> AddedImage {
+        try await withOwnConnection { try await $0.add(url: url, name: name) }
+    }
+
+    private func withOwnConnection<Result: Sendable>(
+        _ body: (DaemonConnection) async throws -> Result
+    ) async throws -> Result {
+        let connection = try await DaemonConnection.open(socketPath: socketPath)
+        do {
+            let result = try await body(connection)
+            await connection.close()
+            return result
+        } catch {
+            await connection.close()
+            throw error
+        }
+    }
+
     func dismissCommandError() {
         lastCommandError = nil
     }
