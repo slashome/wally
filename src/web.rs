@@ -279,7 +279,7 @@ pub fn thumbnail(hit: &Hit) -> Result<Vec<u8>> {
 
 /// The address of a copy of `thumbnail` scaled to 1200x800, when it is one
 /// of Bing's.
-fn preview_url(thumbnail: &str) -> String {
+pub fn preview_url(thumbnail: &str) -> String {
     if !thumbnail.contains(".mm.bing.net/th") {
         return thumbnail.to_string();
     }

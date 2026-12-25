@@ -68,12 +68,30 @@ are RFC 3339, UTC, seconds.
 
 Banned images never appear in `library`.
 
+`WebImage`:
+
+```json
+{"title": "Forêts dans la brume", "image": "https://visionlarge.ch/…/brume.jpg",
+ "page": "https://www.visionlarge.ch/Blog/forets-dans-la-brume/",
+ "site": "visionlarge.ch", "thumbnail": "https://ts3.mm.bing.net/th?id=…",
+ "preview": "https://ts3.mm.bing.net/th?id=…&w=1200&h=800&c=7",
+ "name": "brume"}
+```
+
+`preview` is a copy large enough to preview the image; `name` is what `add`
+calls it when no name is given, before the `prefix` setting and without
+extension. The size and weight of the image are not given: a client reads
+them from the first bytes of `image`.
+
 `Config` is `config.yaml` as JSON:
 
 ```json
 {"sources": ["~/Pictures/Wallpapers"], "recursive": false,
- "interval": "30m", "order": "random", "screens": "distinct"}
+ "interval": "30m", "order": "random", "screens": "distinct",
+ "prefix": "zzz_"}
 ```
+
+`prefix` is absent when empty.
 
 ## Commands
 
@@ -90,10 +108,16 @@ Banned images never appear in `library`.
 | `history` | `limit` (default 50, newest first) | `[HistoryEntry]` |
 | `library` | `query` (optional, words as in `wally search`) | `[LibraryItem]` |
 | `config_get` | | `Config` |
-| `config_set` | `key` (`interval`, `order`, `screens`, `recursive`), `value` (string, same values as `wally settings set`, shortcuts included) | `Config` |
+| `config_set` | `key` (`interval`, `order`, `screens`, `recursive`, `prefix`), `value` (string, same values as `wally settings set`, shortcuts included) | `Config` |
 | `source_add` | `folder` (path, `~` allowed) | `Config` |
 | `source_remove` | `folder` | `Config` |
 | `subscribe` | | `Status`, then events on the same connection |
+| `find` | `query` (words), `min` (`WxH`, default `1920x1080`), `page` (default 1, 35 images each), `provider` (default `bing`) | `[WebImage]`, wide images of the web |
+| `add` | `url`, `name` (optional: the name of the address after the `prefix` setting), `folder` (optional: the first source) | `{"path": …, "name": …}`, the image saved |
+
+`find` and `add` wait on the network for seconds: the daemon serves them on
+the connection, off its main loop, so the wallpapers keep changing; a client
+sends them on a connection of their own to keep its other requests quick.
 
 After `subscribe`, the daemon pushes, without `id`:
 

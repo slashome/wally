@@ -220,6 +220,15 @@ impl Daemon {
     fn answer(&mut self, command: Command) -> Result<Value> {
         match command {
             Command::Hello => Ok(protocol::hello()),
+            Command::Find {
+                query,
+                min,
+                page,
+                provider,
+            } => protocol::find(&query, min.as_deref(), page, provider.as_deref()),
+            Command::Add { url, name, folder } => {
+                protocol::add(&url, name.as_deref(), folder.as_deref())
+            }
             Command::Status | Command::Subscribe => self.status_value(),
             Command::Next { screen } => {
                 let targets = match screen {

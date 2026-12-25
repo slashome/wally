@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use anyhow::{Context, bail};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
@@ -11,7 +12,9 @@ use crate::config::Config;
 use crate::daemon;
 use crate::desktop;
 use crate::marks::Marks;
+use crate::paths;
 use crate::rotation::State;
+use crate::web::{self, Hit, MinSize, Naming, Provider};
 
 /// The protocol version a client and the daemon have to share.
 pub const PROTOCOL: u32 = 1;
@@ -23,7 +26,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HISTORY_LIMIT: usize = 50;
 
 /// Every command name, as sent in `cmd`.
-pub const COMMANDS: [&str; 15] = [
+pub const COMMANDS: [&str; 17] = [
     "hello",
     "status",
     "next",
@@ -39,6 +42,8 @@ pub const COMMANDS: [&str; 15] = [
     "source_add",
     "source_remove",
     "subscribe",
+    "find",
+    "add",
 ];
 
 /// The arguments of `favorite` and `ban`.
@@ -59,6 +64,11 @@ pub struct Target {
 /// `true`, the default of [`Target::on`].
 fn yes() -> bool {
     true
+}
+
+/// `1`, the default page of `find`.
+fn first_page() -> usize {
+    1
 }
 
 /// [`HISTORY_LIMIT`], the default of `history`'s `limit`.
@@ -142,6 +152,32 @@ pub enum Command {
     },
     /// The status, then an event at every change of it.
     Subscribe,
+    /// Images of the web, as `wally find` gives them.
+    Find {
+        /// What to look for.
+        query: String,
+        /// The smallest size, such as `2560x1440`; 1920x1080 when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min: Option<String>,
+        /// The page of results, from 1.
+        #[serde(default = "first_page")]
+        page: usize,
+        /// The search engine; `bing` when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        provider: Option<String>,
+    },
+    /// An image of the web downloaded into a source, as `wally add` does.
+    Add {
+        /// The address of the image.
+        url: String,
+        /// The name to save it under, without prefix; the name of its
+        /// address after the `prefix` setting when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// The folder to save it in; the first source when absent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
 }
 
 /// A request as sent on the socket.
@@ -219,6 +255,84 @@ pub fn parse(text: &str) -> (Value, Result<Command, String>) {
     }
     let command = Command::deserialize(value).map_err(|e| e.to_string());
     (id, command)
+}
+
+/// An image of the web, in the result of `find`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebImage {
+    /// The title the engine gives it.
+    pub title: String,
+    /// The address of the image itself.
+    pub image: String,
+    /// The page it comes from.
+    pub page: String,
+    /// The host of that page, `www.` left out.
+    pub site: String,
+    /// A small copy, hosted by the engine.
+    pub thumbnail: String,
+    /// A copy large enough for a preview.
+    pub preview: String,
+    /// The name `add` gives it when none is chosen, before the prefix and
+    /// without extension.
+    pub name: String,
+}
+
+impl WebImage {
+    /// The image `hit` found.
+    pub fn new(hit: &Hit) -> Self {
+        WebImage {
+            title: hit.title.clone(),
+            image: hit.image.clone(),
+            page: hit.page.clone(),
+            site: hit.site().to_string(),
+            thumbnail: hit.thumbnail.clone(),
+            preview: web::preview_url(&hit.thumbnail),
+            name: web::suggested_name(&hit.image),
+        }
+    }
+}
+
+/// The result of `find`: what `provider` finds for `query`, at least `min`
+/// in size, on page `page`. Runs off the main loop, the network being slow.
+pub fn find(
+    query: &str,
+    min: Option<&str>,
+    page: usize,
+    provider: Option<&str>,
+) -> anyhow::Result<Value> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_string).collect();
+    if words.is_empty() {
+        bail!("nothing to look for");
+    }
+    let min: MinSize = min.map(str::parse).transpose()?.unwrap_or_default();
+    let provider: Provider = provider.map(str::parse).transpose()?.unwrap_or_default();
+    let hits = web::search(provider, &words, min, page.max(1))?;
+    let images: Vec<WebImage> = hits.iter().map(WebImage::new).collect();
+    Ok(serde_json::to_value(images)?)
+}
+
+/// The result of `add`: the image at `url` saved into `folder`, or the first
+/// source, under `name` or the name of its address after the `prefix`
+/// setting. Runs off the main loop, the network being slow.
+pub fn add(url: &str, name: Option<&str>, folder: Option<&str>) -> anyhow::Result<Value> {
+    let config = Config::load_or_init()?;
+    let folder = match folder {
+        Some(folder) => paths::expand(folder),
+        None => config
+            .source_paths()
+            .into_iter()
+            .next()
+            .context("no source to save the image in")?,
+    };
+    let naming = match name {
+        Some(name) => Naming::Named(name),
+        None => Naming::Prefix(&config.prefix),
+    };
+    let path = web::download(url, &folder, naming)?;
+    Ok(serde_json::json!({
+        "path": path,
+        "name": path.file_name().map(|n| n.to_string_lossy()),
+    }))
 }
 
 /// The result of `hello`.
@@ -421,12 +535,51 @@ mod tests {
             })
         );
         assert_eq!(parse(r#"{"id": 7, "cmd": "pause"}"#).1, Ok(Command::Pause));
+        assert_eq!(
+            parse(r#"{"id": 8, "cmd": "find", "query": "christian des pallières"}"#).1,
+            Ok(Command::Find {
+                query: "christian des pallières".into(),
+                min: None,
+                page: 1,
+                provider: None
+            })
+        );
+        assert_eq!(
+            parse(r#"{"id": 9, "cmd": "add", "url": "https://x/a.jpg", "name": "sea"}"#).1,
+            Ok(Command::Add {
+                url: "https://x/a.jpg".into(),
+                name: Some("sea".into()),
+                folder: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_web_image_carries_its_preview_and_its_name() {
+        let hit = Hit {
+            title: "Forêt".into(),
+            image: "https://img.example.com/Site%204.jpg".into(),
+            page: "https://www.example.com/a".into(),
+            thumbnail: "https://ts1.mm.bing.net/th?id=OIP.Yn&pid=15.1".into(),
+        };
+        let image = WebImage::new(&hit);
+        assert_eq!(image.site, "example.com");
+        assert_eq!(image.name, "Site-4");
+        assert!(image.preview.ends_with("&w=1200&h=800&c=7"));
+    }
+
+    #[test]
+    fn an_empty_query_finds_nothing_to_look_for() {
+        assert!(find("  ", None, 1, None).is_err());
+        assert!(find("sea", Some("big"), 1, None).is_err());
+        assert!(find("sea", None, 1, Some("altavista")).is_err());
     }
 
     #[test]
     fn every_command_name_parses() {
         let arguments = json!({"screen": 1, "image": "/a.jpg", "key": "order",
-            "value": "random", "folder": "~/w", "query": "sea", "limit": 3});
+            "value": "random", "folder": "~/w", "query": "sea", "limit": 3,
+            "url": "https://x/a.jpg"});
         for name in COMMANDS {
             let mut request = arguments.clone();
             request["id"] = json!(1);

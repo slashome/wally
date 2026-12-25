@@ -1,7 +1,8 @@
 //! The daemon socket: a Unix socket the menu bar app and the CLI talk to.
-//! Connections are served on background threads; every command but `hello`
-//! is handed to the main loop as a [`Job`], since AppKit only works on the
-//! main thread.
+//! Connections are served on background threads; every command but `hello`,
+//! `find` and `add` is handed to the main loop as a [`Job`], since AppKit only
+//! works on the main thread, and `find` and `add` would hold it up on the
+//! network.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -95,6 +96,17 @@ fn converse(stream: UnixStream, jobs: Sender<Job>) {
         let outcome = match command {
             Err(e) => Err(e),
             Ok(Command::Hello) => Ok(protocol::hello()),
+            Ok(Command::Find {
+                query,
+                min,
+                page,
+                provider,
+            }) => protocol::find(&query, min.as_deref(), page, provider.as_deref())
+                .map_err(|e| format!("{e:#}")),
+            Ok(Command::Add { url, name, folder }) => {
+                protocol::add(&url, name.as_deref(), folder.as_deref())
+                    .map_err(|e| format!("{e:#}"))
+            }
             Ok(Command::Subscribe) => {
                 let (events, pushed) = mpsc::channel();
                 let outcome = ask(&jobs, Command::Subscribe, Some(events));
