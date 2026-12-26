@@ -38,8 +38,9 @@ parse_arguments() {
 }
 
 build_architecture() {
-    swift build -c release --package-path "$app_dir" --product "$product" --arch "$1" >&2
-    swift build -c release --package-path "$app_dir" --product "$product" --arch "$1" --show-bin-path
+    scratch="$app_dir/.build/$1"
+    swift build -c release --package-path "$app_dir" --scratch-path "$scratch" --product "$product" --arch "$1" >&2
+    swift build -c release --package-path "$app_dir" --scratch-path "$scratch" --product "$product" --arch "$1" --show-bin-path
 }
 
 build_universal_binary() {
