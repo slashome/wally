@@ -46,3 +46,24 @@ jobs:
             --generate-notes \
             dist/wally-*.tar.gz \
             dist/Wally-*.zip
+
+      - name: Open a pull request on the Homebrew tap
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not set: update slashome/homebrew-tap by hand"
+            exit 0
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          git clone "https://x-access-token:${GH_TOKEN}@github.com/slashome/homebrew-tap.git" tap
+          scripts/bump-tap.sh tap "${GITHUB_REF_NAME}" dist/wally-*.tar.gz dist/Wally-*.zip
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "wally-${version}"
+          git commit -am "Bump wally and wally-app to ${version}"
+          git push origin "wally-${version}"
+          gh pr create --repo slashome/homebrew-tap --base main --head "wally-${version}" \
+            --title "Bump wally and wally-app to ${version}" \
+            --body "Release ${GITHUB_REF_NAME} of slashome/wally: new archives and checksums."
