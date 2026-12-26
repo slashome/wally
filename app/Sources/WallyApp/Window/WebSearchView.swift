@@ -15,6 +15,7 @@ struct WebSearchView: View {
     @State private var failure: String?
     @State private var selection: WebImage.ID?
     @State private var naming: WebImage?
+    @State private var proposedName: String?
     @State private var notice: String?
 
     private let columns = [GridItem(.adaptive(minimum: 190, maximum: 260), spacing: 14)]
@@ -45,12 +46,12 @@ struct WebSearchView: View {
                     image: selected,
                     details: selected.flatMap { details[$0.id] },
                     onAdd: { image, screen in Task { await add(image, name: nil, then: screen) } },
-                    onAddAs: { naming = $0 }
+                    onAddAs: askName
                 )
                 .inspectorColumnWidth(min: 280, ideal: 380, max: 560)
             }
             .sheet(item: $naming) { image in
-                NameSheet(suggested: image.name) { name in
+                NameSheet(suggested: proposedName ?? image.name) { name in
                     naming = nil
                     Task { await add(image, name: name == image.name ? nil : name, then: nil) }
                 } onCancel: {
@@ -94,7 +95,7 @@ struct WebSearchView: View {
                             isSelected: image.id == selection,
                             onDetails: { details[image.id] = $0 },
                             onAdd: { screen in Task { await add(image, name: nil, then: screen) } },
-                            onAddAs: { naming = image }
+                            onAddAs: { askName(for: image) }
                         )
                         .onTapGesture { selection = image.id }
                         .onAppear {
@@ -167,6 +168,13 @@ struct WebSearchView: View {
             guard words == searched else { return }
             exhausted = true
             failure = Self.explain(error)
+        }
+    }
+
+    private func askName(for image: WebImage) {
+        Task {
+            proposedName = await model.suggestName(for: searched)
+            naming = image
         }
     }
 

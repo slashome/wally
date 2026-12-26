@@ -1,8 +1,8 @@
 //! The daemon socket: a Unix socket the menu bar app and the CLI talk to.
 //! Connections are served on background threads; every command but `hello`,
-//! `find` and `add` is handed to the main loop as a [`Job`], since AppKit only
-//! works on the main thread, and `find` and `add` would hold it up on the
-//! network.
+//! `find`, `add` and `suggest_name` is handed to the main loop as a [`Job`],
+//! since AppKit only works on the main thread, and those would hold it up on
+//! the network or the disk.
 
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -103,6 +103,9 @@ fn converse(stream: UnixStream, jobs: Sender<Job>) {
                 provider,
             }) => protocol::find(&query, min.as_deref(), page, provider.as_deref())
                 .map_err(|e| format!("{e:#}")),
+            Ok(Command::SuggestName { query }) => {
+                protocol::suggest_name(&query).map_err(|e| format!("{e:#}"))
+            }
             Ok(Command::Add { url, name, folder }) => {
                 protocol::add(&url, name.as_deref(), folder.as_deref())
                     .map_err(|e| format!("{e:#}"))

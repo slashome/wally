@@ -84,6 +84,11 @@ struct ResponseDecodingTests {
         ])
     }
 
+    @Test func aNameSuggestionMayBeNull() throws {
+        #expect(try ResponseDecoder.result(NameSuggestion.self, from: data(#"{"id": 8, "ok": true, "result": {"name": "people_cinema_bourvil_02"}}"#)).name == "people_cinema_bourvil_02")
+        #expect(try ResponseDecoder.result(NameSuggestion.self, from: data(#"{"id": 9, "ok": true, "result": {"name": null}}"#)).name == nil)
+    }
+
     @Test func addGivesWhereTheImageLanded() throws {
         let line = data(#"{"id": 7, "ok": true, "result": {"path": "/w/zzz_brume.jpg", "name": "zzz_brume.jpg"}}"#)
         #expect(try ResponseDecoder.result(AddedImage.self, from: line) == AddedImage(path: "/w/zzz_brume.jpg", name: "zzz_brume.jpg"))
