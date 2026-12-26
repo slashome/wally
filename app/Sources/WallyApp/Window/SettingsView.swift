@@ -6,6 +6,7 @@ struct SettingsView: View {
     @Environment(AppModel.self) private var model
     @State private var config: Config?
     @State private var intervalDraft = ""
+    @State private var prefixDraft = ""
     @State private var loginItem = LoginItem()
     @State private var configError: String?
 
@@ -15,6 +16,7 @@ struct SettingsView: View {
         Form {
             sourcesSection
             rotationSection
+            webSection
             startupSection
         }
         .formStyle(.grouped)
@@ -113,6 +115,30 @@ struct SettingsView: View {
         }
     }
 
+    private var webSection: some View {
+        Section {
+            LabeledContent(LocalizedKey.namePrefix.text) {
+                HStack(spacing: 6) {
+                    TextField(LocalizedKey.namePrefix.text, text: $prefixDraft, prompt: Text(LocalizedKey.noPrefix.text))
+                        .labelsHidden()
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 110)
+                        .onSubmit(applyPrefix)
+                    if prefixDraft != (config?.prefix ?? "") {
+                        Button(LocalizedKey.apply.text, action: applyPrefix)
+                            .controlSize(.small)
+                    }
+                }
+            }
+        } header: {
+            Text(LocalizedKey.addedImages.text)
+        } footer: {
+            Text(LocalizedKey.namePrefixHelp.text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     private var startupSection: some View {
         Section(LocalizedKey.startup.text) {
             Toggle(LocalizedKey.openAtLogin.text, isOn: Binding(
@@ -157,6 +183,12 @@ struct SettingsView: View {
         Task { await apply(.configSet(key: .interval, value: value)) }
     }
 
+    private func applyPrefix() {
+        let value = prefixDraft.trimmingCharacters(in: .whitespaces)
+        guard value != config?.prefix else { return }
+        Task { await apply(.configSet(key: .prefix, value: value)) }
+    }
+
     private func chooseFolder() {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -192,6 +224,7 @@ struct SettingsView: View {
     private func show(_ loaded: Config) {
         config = loaded
         intervalDraft = loaded.interval
+        prefixDraft = loaded.prefix
     }
 }
 
