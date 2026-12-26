@@ -71,7 +71,7 @@ To build it from source, with the Swift toolchain of the Xcode Command Line Tool
 | `wally set <image>` | put this image on a screen (`--screen`) |
 | `wally favorite [image]`, `wally ban [image]` | show an image more often, or never again; the image on screen by default (`--screen`, `--off`) |
 | `wally history` | the images shown lately, newest first (`--limit`, `--paths`, `--json`) |
-| `wally search <words>` | images whose file name contains every word (`--paths`, `--json`, `--regex`, `--deep`) |
+| `wally search <words>` | images whose file name contains every word: in a terminal, a gallery with a preview where Enter shows the image, `o` opens it and `f` reveals it in the Finder (`--list`, `--paths`, `--json`, `--regex`, `--deep`) |
 | `wally find <words>` | large, wide images of the web, from Bing Images with no account: in a terminal, a browser with a preview where Enter adds the image to a source, `r` adds it under a name you type and `s` also shows it (`--min`, 1920x1080 by default, `--page`, `--source`, `--list`, `--urls`, `--json`, `--provider`) |
 | `wally add <url>` | download an image of the web into the first source (`--source`, `--name`, `--prefix`, `--set`, `--screen`) |
 | `wally settings` | print the configuration; `get`, `set`, `edit`, `path`, `source add\|remove` |
