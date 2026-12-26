@@ -30,7 +30,7 @@ latest_tag() {
 download() {
   tag="$1" work="$2"
   url="https://github.com/$REPO/releases/download/$tag/wally-$tag-universal-apple-darwin.tar.gz"
-  say "Downloading wally $tag…"
+  say "Downloading wally ${tag}…"
   curl -fsSL "$url" -o "$work/wally.tar.gz" || return 1
   tar -xzf "$work/wally.tar.gz" -C "$work" || return 1
   [ -x "$work/wally" ]
@@ -49,7 +49,7 @@ configure() {
   set --
   [ -n "${WALLY_SOURCE:-}" ] && set -- "$@" --source "$WALLY_SOURCE"
   [ -n "${WALLY_NO_DAEMON:-}" ] && set -- "$@" --no-daemon
-  if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+  if { : < /dev/tty > /dev/tty; } 2>/dev/null; then
     "$BIN" init "$@" < /dev/tty > /dev/tty
   else
     "$BIN" init --yes "$@"
