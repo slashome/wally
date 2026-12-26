@@ -18,7 +18,7 @@ use wally::marks::{Mark, Marks};
 use wally::protocol::{self, Status, Target};
 use wally::rotation::State;
 use wally::web::{self, MinSize, Naming, Provider};
-use wally::{banner, browse, daemon, launchd, library, paths};
+use wally::{banner, browse, daemon, gallery, launchd, library, paths};
 
 /// What the bare `wally help` lists after the commands.
 const AFTER_HELP: &str = "\
@@ -165,10 +165,16 @@ enum Command {
     /// Find images of the sources by file name.
     ///
     /// Case is ignored. Several words add up: a name has to contain them all,
-    /// in any order. With no word, the whole library is listed.
+    /// in any order. With no word, the whole library is listed. In a
+    /// terminal, opens a gallery: the images on the left with their size and
+    /// weight, a preview on the right, Enter to show one on the first screen,
+    /// o to open it, f to reveal it in the Finder. Otherwise lists them.
     Search {
         /// Words the file name has to contain.
         words: Vec<String>,
+        /// List the images instead of opening the gallery.
+        #[arg(long, conflicts_with_all = ["paths", "json"])]
+        list: bool,
         /// Full paths instead of file names.
         #[arg(long, conflicts_with = "json")]
         paths: bool,
@@ -383,11 +389,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Search {
             words,
+            list,
             paths,
             json,
             regex,
             deep,
-        } => search(&words, paths, json, regex, deep),
+        } => search(
+            &words,
+            Output::of(list || paths, false, json),
+            paths,
+            regex,
+            deep,
+        ),
         Command::Find {
             words,
             min,
@@ -825,11 +838,27 @@ fn mark(mark: Mark, image: Option<&Path>, which: Option<&str>, off: bool) -> Res
 }
 
 /// `wally search`.
-fn search(words: &[String], full: bool, json: bool, regex: bool, deep: bool) -> Result<ExitCode> {
+fn search(
+    words: &[String],
+    output: Output,
+    full: bool,
+    regex: bool,
+    deep: bool,
+) -> Result<ExitCode> {
     let config = Config::load_or_init()?;
     let images = engine::library(&config, deep);
     let found = library::search(&images, words, regex)?;
-    if json {
+    if output == Output::Browser && !found.is_empty() {
+        let title = if words.is_empty() {
+            "library".to_string()
+        } else {
+            words.join(" ")
+        };
+        let show = |image: &Path| put_on_screen(image, None);
+        gallery::run(&title, found, &show)?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    if output == Output::Json {
         let value: Vec<_> = found
             .iter()
             .map(|p| json!({ "name": label(p, false), "path": p }))
@@ -902,7 +931,7 @@ fn find(
     Ok(ExitCode::SUCCESS)
 }
 
-/// How `wally find` gives its results.
+/// How `wally find` and `wally search` give their results.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Output {
     /// The browser, in a terminal.
