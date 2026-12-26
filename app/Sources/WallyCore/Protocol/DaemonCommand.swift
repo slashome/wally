@@ -23,6 +23,7 @@ public enum DaemonCommand: Equatable, Sendable {
     case subscribe
     case find(query: String, min: String?, page: Int)
     case add(url: String, name: String?)
+    case suggestName(query: String)
 
     public var name: String {
         switch self {
@@ -43,6 +44,7 @@ public enum DaemonCommand: Equatable, Sendable {
         case .subscribe: "subscribe"
         case .find: "find"
         case .add: "add"
+        case .suggestName: "suggest_name"
         }
     }
 
@@ -74,6 +76,8 @@ public enum DaemonCommand: Equatable, Sendable {
             var arguments: [String: Any] = ["query": query, "page": page]
             if let min { arguments["min"] = min }
             return arguments
+        case .suggestName(let query):
+            return ["query": query]
         case .add(let url, let name):
             var arguments: [String: Any] = ["url": url]
             if let name, !name.trimmingCharacters(in: .whitespaces).isEmpty { arguments["name"] = name }

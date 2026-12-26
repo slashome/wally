@@ -37,6 +37,7 @@ struct RequestEncodingTests {
         (.add(url: "https://x/a.jpg", name: nil), #"{"cmd":"add","id":1,"url":"https://x/a.jpg"}"#),
         (.add(url: "https://x/a.jpg", name: " "), #"{"cmd":"add","id":1,"url":"https://x/a.jpg"}"#),
         (.add(url: "https://x/a.jpg", name: "sea_01"), #"{"cmd":"add","id":1,"name":"sea_01","url":"https://x/a.jpg"}"#),
+        (.suggestName(query: "bourvil"), #"{"cmd":"suggest_name","id":1,"query":"bourvil"}"#),
         (.configSet(key: .prefix, value: "zzz_"), #"{"cmd":"config_set","id":1,"key":"prefix","value":"zzz_"}"#),
     ])
     func everyCommandIsOneJSONLine(command: DaemonCommand, expected: String) throws {

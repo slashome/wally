@@ -106,6 +106,10 @@ public extension DaemonCommanding {
         try await send(.find(query: query, min: min?.rawValue, page: page), expecting: [WebImage].self)
     }
 
+    func suggestName(for query: String) async throws -> String? {
+        try await send(.suggestName(query: query), expecting: NameSuggestion.self).name
+    }
+
     func add(url: String, name: String?) async throws -> AddedImage {
         try await send(.add(url: url, name: name), expecting: AddedImage.self)
     }

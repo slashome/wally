@@ -868,6 +868,7 @@ fn find(
         let saving = browse::Saving {
             folder: destination(source)?,
             prefix: prefix_or_setting(prefix)?,
+            library: engine::library(&Config::load_or_init()?, false),
         };
         let show = |image: &Path| put_on_screen(image, None);
         browse::run(provider, words, min, page, hits, saving, &show)?;

@@ -267,6 +267,14 @@ public struct AddedImage: Decodable, Equatable, Sendable {
     }
 }
 
+public struct NameSuggestion: Decodable, Equatable, Sendable {
+    public var name: String?
+
+    public init(name: String?) {
+        self.name = name
+    }
+}
+
 public enum MinimumSize: String, CaseIterable, Identifiable, Sendable {
     case fullHD = "1920x1080"
     case quadHD = "2560x1440"

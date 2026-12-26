@@ -198,6 +198,10 @@ final class AppModel {
         try await withOwnConnection { try await $0.add(url: url, name: name) }
     }
 
+    func suggestName(for query: String) async -> String? {
+        try? await withOwnConnection { try await $0.suggestName(for: query) }
+    }
+
     private func withOwnConnection<Result: Sendable>(
         _ body: (DaemonConnection) async throws -> Result
     ) async throws -> Result {

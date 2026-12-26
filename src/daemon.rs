@@ -226,6 +226,7 @@ impl Daemon {
                 page,
                 provider,
             } => protocol::find(&query, min.as_deref(), page, provider.as_deref()),
+            Command::SuggestName { query } => protocol::suggest_name(&query),
             Command::Add { url, name, folder } => {
                 protocol::add(&url, name.as_deref(), folder.as_deref())
             }

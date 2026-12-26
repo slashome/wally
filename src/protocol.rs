@@ -11,6 +11,8 @@ use serde_json::Value;
 use crate::config::Config;
 use crate::daemon;
 use crate::desktop;
+use crate::engine;
+use crate::library;
 use crate::marks::Marks;
 use crate::paths;
 use crate::rotation::State;
@@ -26,7 +28,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HISTORY_LIMIT: usize = 50;
 
 /// Every command name, as sent in `cmd`.
-pub const COMMANDS: [&str; 17] = [
+pub const COMMANDS: [&str; 18] = [
     "hello",
     "status",
     "next",
@@ -44,6 +46,7 @@ pub const COMMANDS: [&str; 17] = [
     "subscribe",
     "find",
     "add",
+    "suggest_name",
 ];
 
 /// The arguments of `favorite` and `ban`.
@@ -177,6 +180,12 @@ pub enum Command {
         /// The folder to save it in; the first source when absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         folder: Option<String>,
+    },
+    /// The name the next image of a subject would take in the nomenclature
+    /// of the library.
+    SuggestName {
+        /// The subject, as searched.
+        query: String,
     },
 }
 
@@ -333,6 +342,16 @@ pub fn add(url: &str, name: Option<&str>, folder: Option<&str>) -> anyhow::Resul
         "path": path,
         "name": path.file_name().map(|n| n.to_string_lossy()),
     }))
+}
+
+/// The result of `suggest_name`: the name, without extension, the next image
+/// of the subject `query` would take in the nomenclature of the sources, or
+/// `null` when none of their images is of that subject.
+pub fn suggest_name(query: &str) -> anyhow::Result<Value> {
+    let config = Config::load_or_init()?;
+    let images = engine::library(&config, false);
+    let words: Vec<String> = query.split_whitespace().map(str::to_string).collect();
+    Ok(serde_json::json!({ "name": library::suggest_name(&images, &words) }))
 }
 
 /// The result of `hello`.

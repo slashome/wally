@@ -21,8 +21,8 @@ use ratatui_image::picker::Picker;
 use ratatui_image::protocol::Protocol;
 use ratatui_image::{Image, Resize};
 
-use crate::paths;
 use crate::web::{self, Details, Hit, MinSize, Naming, Provider};
+use crate::{library, paths};
 
 /// How close to the end of the list the selection gets before the next page
 /// of results loads.
@@ -105,6 +105,9 @@ pub struct Saving {
     pub folder: PathBuf,
     /// What their name starts with when it is not chosen by hand.
     pub prefix: String,
+    /// The images of the sources, whose names the name proposed for an image
+    /// follows.
+    pub library: Vec<PathBuf>,
 }
 
 /// The state of the browser.
@@ -300,8 +303,10 @@ impl Browser<'_> {
             }
             Report::Added(Ok(image), Then::Keep) => {
                 self.status = format!("added {}", paths::tilde(&image));
+                self.saving.library.push(image);
             }
             Report::Added(Ok(image), Then::Show) => {
+                self.saving.library.push(image.clone());
                 self.status = match show(&image) {
                     Ok(said) => format!("added and shown: {said}"),
                     Err(e) => format!("added {}, not shown: {e:#}", paths::tilde(&image)),
@@ -332,14 +337,22 @@ impl Browser<'_> {
             KeyCode::End | KeyCode::Char('G') => self.select(last),
             KeyCode::Enter => self.add(Then::Keep, None),
             KeyCode::Char('s') => self.add(Then::Show, None),
-            KeyCode::Char('r') => {
-                self.renaming = self.selected().map(|e| web::suggested_name(&e.hit.image));
-            }
+            KeyCode::Char('r') => self.renaming = self.proposed_name(),
             KeyCode::Char('o') => self.open(|hit| hit.image.clone()),
             KeyCode::Char('p') => self.open(|hit| hit.page.clone()),
             _ => {}
         }
         true
+    }
+
+    /// The name proposed for the selected image: the next of its subject in
+    /// the nomenclature of the library, else the name of its address.
+    fn proposed_name(&self) -> Option<String> {
+        let entry = self.selected()?;
+        Some(
+            library::suggest_name(&self.saving.library, self.words)
+                .unwrap_or_else(|| web::suggested_name(&entry.hit.image)),
+        )
     }
 
     /// Edits the name typed for the selected image: Enter adds it under that

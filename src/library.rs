@@ -76,6 +76,80 @@ pub fn search(images: &[PathBuf], words: &[String], regex: bool) -> Result<Vec<P
         .collect())
 }
 
+/// `text` lowercased, accents dropped, cut into words on everything that is
+/// not a letter or a digit.
+fn slug_words(text: &str) -> Vec<String> {
+    let mut plain = String::with_capacity(text.len());
+    for c in text.to_lowercase().chars() {
+        match c {
+            'à' | 'â' | 'ä' | 'á' | 'ã' | 'å' => plain.push('a'),
+            'ç' => plain.push('c'),
+            'é' | 'è' | 'ê' | 'ë' => plain.push('e'),
+            'î' | 'ï' | 'í' | 'ì' => plain.push('i'),
+            'ô' | 'ö' | 'ó' | 'ò' | 'õ' => plain.push('o'),
+            'û' | 'ü' | 'ú' | 'ù' => plain.push('u'),
+            'ÿ' => plain.push('y'),
+            'ñ' => plain.push('n'),
+            'œ' => plain.push_str("oe"),
+            'æ' => plain.push_str("ae"),
+            c if c.is_ascii_alphanumeric() => plain.push(c),
+            _ => plain.push(' '),
+        }
+    }
+    plain.split_whitespace().map(str::to_string).collect()
+}
+
+/// The name, without extension, the next image of the subject `words` would
+/// take in the nomenclature of `images` (`<domain>_<path>_<subject>_<NN>`):
+/// the path of the classified images whose subject holds every word, the
+/// most exact subject first, then the most frequent, and the number after
+/// theirs. `None` when no classified image is of that subject.
+pub fn suggest_name(images: &[PathBuf], words: &[String]) -> Option<String> {
+    let wanted: Vec<String> = words.iter().flat_map(|w| slug_words(w)).collect();
+    if wanted.is_empty() {
+        return None;
+    }
+    let stems: Vec<String> = images
+        .iter()
+        .filter_map(|p| p.file_stem()?.to_str().map(str::to_string))
+        .filter(|stem| !stem.starts_with("zzz_"))
+        .collect();
+    let mut bases: Vec<(String, usize, usize)> = Vec::new();
+    for stem in &stems {
+        let segments: Vec<&str> = stem.split('_').collect();
+        for (i, segment) in segments.iter().enumerate() {
+            let tokens: Vec<&str> = segment.split('-').collect();
+            if !wanted.iter().all(|w| tokens.contains(&w.as_str())) {
+                continue;
+            }
+            let base = segments[..=i].join("_");
+            let extra = tokens.len() - wanted.len().min(tokens.len());
+            match bases.iter_mut().find(|(b, _, _)| *b == base) {
+                Some((_, _, count)) => *count += 1,
+                None => bases.push((base, extra, 1)),
+            }
+            break;
+        }
+    }
+    let (base, _, _) = bases
+        .into_iter()
+        .min_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)).then(a.0.cmp(&b.0)))?;
+    let last = stems
+        .iter()
+        .filter_map(|stem| {
+            if *stem == base {
+                return Some(1);
+            }
+            let rest = stem.strip_prefix(&base)?.strip_prefix('_')?;
+            (!rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| rest.parse::<u32>().ok())
+                .flatten()
+        })
+        .max()
+        .unwrap_or(0);
+    Some(format!("{base}_{:02}", last + 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +177,59 @@ mod tests {
     #[test]
     fn a_missing_source_is_skipped() {
         assert!(scan(&[PathBuf::from("/nowhere/at/all")], false).is_empty());
+    }
+
+    fn library(names: &[&str]) -> Vec<PathBuf> {
+        names
+            .iter()
+            .map(|n| PathBuf::from(format!("/w/{n}")))
+            .collect()
+    }
+
+    fn words(text: &str) -> Vec<String> {
+        text.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn a_name_follows_the_nomenclature_of_the_subject() {
+        let images = library(&[
+            "people_activism_christian-and-marie-france-des-pallieres_01.jpg",
+            "people_activism_christian-and-marie-france-des-pallieres_02.jpg",
+            "people_activism_christian-des-pallieres_landfill.jpg",
+            "people_cinema_bourvil_01.jpg",
+            "people_cinema_bourvil_wine.jpeg",
+            "people_cinema_bourvil-and-louis-de-funes.jpg",
+            "people_exploration_mike-horn_01.jpeg",
+            "people_exploration_mike-horn_02.jpeg",
+            "people_exploration_mike-horn_siberia.jpeg",
+            "people_exploration_patrick-deixonne.jpg",
+            "zzz_patrick-deixonne-plastique.jpg",
+            "nature_forest_misty_09.jpg",
+        ]);
+        let suggest = |q: &str| suggest_name(&images, &words(q));
+        assert_eq!(
+            suggest("Christian des Pallières").as_deref(),
+            Some("people_activism_christian-des-pallieres_01")
+        );
+        assert_eq!(
+            suggest("bourvil").as_deref(),
+            Some("people_cinema_bourvil_02")
+        );
+        assert_eq!(
+            suggest("mike horn").as_deref(),
+            Some("people_exploration_mike-horn_03")
+        );
+        assert_eq!(
+            suggest("patrick deixonne").as_deref(),
+            Some("people_exploration_patrick-deixonne_02")
+        );
+        assert_eq!(suggest("misty").as_deref(), Some("nature_forest_misty_10"));
+        assert_eq!(
+            suggest("louis de funès").as_deref(),
+            Some("people_cinema_bourvil-and-louis-de-funes_02")
+        );
+        assert_eq!(suggest("emma goldman"), None);
+        assert_eq!(suggest("  "), None);
     }
 
     #[test]

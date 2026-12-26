@@ -113,11 +113,13 @@ them from the first bytes of `image`.
 | `source_remove` | `folder` | `Config` |
 | `subscribe` | | `Status`, then events on the same connection |
 | `find` | `query` (words), `min` (`WxH`, default `1920x1080`), `page` (default 1, 35 images each), `provider` (default `bing`) | `[WebImage]`, wide images of the web |
+| `suggest_name` | `query` (the subject, as searched) | `{"name": …}`: the name, without extension, the next image of that subject takes in the nomenclature of the sources (`people_cinema_bourvil_02`), or `null` |
 | `add` | `url`, `name` (optional: the name of the address after the `prefix` setting), `folder` (optional: the first source) | `{"path": …, "name": …}`, the image saved |
 
-`find` and `add` wait on the network for seconds: the daemon serves them on
-the connection, off its main loop, so the wallpapers keep changing; a client
-sends them on a connection of their own to keep its other requests quick.
+`find` and `add` wait on the network for seconds, and `suggest_name` reads
+every name of the sources: the daemon serves them on the connection, off its
+main loop, so the wallpapers keep changing; a client sends `find` and `add` on
+a connection of their own to keep its other requests quick.
 
 After `subscribe`, the daemon pushes, without `id`:
 
